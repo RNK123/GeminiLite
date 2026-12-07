@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "GeminiLite Clean UI",
-  "version": "3.6.3",
+  "version": "3.7.0",
   "description": "Interface ultra-épurée, anti-trackers et optimisée pour Google Gemini",
   "permissions": ["declarativeNetRequest"],
   "declarative_net_request": {

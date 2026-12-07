@@ -18,6 +18,7 @@ $(TARGET): $(SOURCES)
 
 test:
 	cargo test
+	@command -v node >/dev/null 2>&1 && node tests/extension.test.js || true
 
 check:
 	cargo clippy --all-targets -- -D warnings
@@ -31,7 +32,7 @@ install: $(TARGET)
 	install -Dm644 assets/gemini-lite.svg $(ICONDIR)/gemini-lite.svg
 	install -Dm644 assets/gemini-lite.desktop $(APPDIR)/gemini-lite.desktop
 	@mkdir -p "$(HOME)/.config"
-	@if ! grep -qxF -- "--load-extension=$(EXTDIR)" "$(FLAGS_CONF)" 2>/dev/null; then \
+	@if ! grep -Eq -- "^--load-extension=([^,]*,)*$(EXTDIR)(,|$$)" "$(FLAGS_CONF)" 2>/dev/null; then \
 		printf '%s\n%s\n' "# GeminiLite Clean UI extension (auto-loaded by helium-wrapper)" "--load-extension=$(EXTDIR)" >> "$(FLAGS_CONF)"; \
 	fi
 	@if ! grep -q -- "^--ozone-platform-hint=" "$(FLAGS_CONF)" 2>/dev/null && \

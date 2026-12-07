@@ -955,27 +955,31 @@
     cleanHeader();
   }
 
-  // Per-callback memoized zone classifier: each ancestor in a mutation batch is classified at most once.
+  // Per-callback memoized zone classifier: each ancestor in a multi-mutation batch is classified at most once.
   let zoneMatchedEl = null;
-  function classifyTarget(el) {
-    const hit = zoneCache.get(el);
-    if (hit !== undefined) {
-      zoneMatchedEl = matchedCache.get(el) || null;
-      return hit;
+  function classifyTarget(el, useCache) {
+    if (useCache) {
+      const hit = zoneCache.get(el);
+      if (hit !== undefined) {
+        zoneMatchedEl = matchedCache.get(el) || null;
+        return hit;
+      }
+      walkPath.length = 0;
     }
 
-    walkPath.length = 0;
     let zone = ZONE_OTHER;
     let matched = null;
 
     for (let cur = el; cur && cur.nodeType === 1; cur = cur.parentElement) {
-      const cached = zoneCache.get(cur);
-      if (cached !== undefined) {
-        zone = cached;
-        matched = matchedCache.get(cur) || null;
-        break;
+      if (useCache) {
+        const cached = zoneCache.get(cur);
+        if (cached !== undefined) {
+          zone = cached;
+          matched = matchedCache.get(cur) || null;
+          break;
+        }
+        walkPath.push(cur);
       }
-      walkPath.push(cur);
 
       // Cheapest O(1) JS checks first (zero DOM attribute bindings)
       if (hiddenEls.has(cur)) { zone = ZONE_SKIP; break; }
@@ -1029,12 +1033,14 @@
       }
     }
 
-    for (let i = 0; i < walkPath.length; i++) {
-      const node = walkPath[i];
-      zoneCache.set(node, zone);
-      if (matched) matchedCache.set(node, matched);
+    if (useCache) {
+      for (let i = 0; i < walkPath.length; i++) {
+        const node = walkPath[i];
+        zoneCache.set(node, zone);
+        if (matched) matchedCache.set(node, matched);
+      }
+      walkPath.length = 0;
     }
-    walkPath.length = 0;
     zoneMatchedEl = matched;
     return zone;
   }
@@ -1206,6 +1212,7 @@
       mutFlags.disclaimer = false;
       mutFlags.sidenavCheck = false;
 
+      const useCache = mutations.length > 1;
       try {
         for (let i = 0; i < mutations.length; i++) {
           const m = mutations[i];
@@ -1229,7 +1236,7 @@
 
           let zone = ZONE_OTHER, matched = null;
           if (target && target.nodeType === 1) {
-            zone = classifyTarget(target);
+            zone = classifyTarget(target, useCache);
             matched = zoneMatchedEl;
           }
 
@@ -1294,8 +1301,10 @@
 
         flushMutationBatches();
       } finally {
-        zoneCache.clear();
-        matchedCache.clear();
+        if (useCache) {
+          zoneCache.clear();
+          matchedCache.clear();
+        }
       }
     };
 

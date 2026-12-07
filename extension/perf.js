@@ -298,7 +298,7 @@
 
   // Non-capturing Irregexp anchored at scheme/origin (V8 compiles to native machine code).
   const ABS_BLOCK_RE =
-    /^(?:https?:)?\/\/(?:play\.google(?:apis)?\.com\/log(?:[/?#]|$)|(?:firebaselogging(?:-pa)?|clientmetrics-pa)\.googleapis\.com(?:[/?#]|$)|clienttracing-pa\.(?:clients6\.google|googleapis)\.com(?:[/?#]|$)|(?:scone-pa|feedback-pa|ogads-pa)\.clients6\.google\.com(?:[/?#]|$)|(?:feedback\.googleusercontent|csp\.withgoogle|analytics\.google|adservice\.google)\.com(?:[/?#]|$)|(?:www\.)?google\.com\/(?:log(?:[/?#]|$)|gen_204(?:[/?#]|$)|generate_204(?:[/?#]|$)|pagead\/|ccm\/collect|tools\/feedback\/)|(?:www\.)?google\.fr\/pagead\/|(?:[a-z0-9-]+\.)*(?:(?:google-analytics|googletagmanager|googletagservices|googlesyndication|googleadservices)\.com|doubleclick\.net)(?:[/?#]|$)|clients1\.google\.com\/generate_204(?:[/?#]|$)|gemini\.google\.com\/(?:gen_204|generate_204|(?:u\/\d+\/)?_\/BardChatUi\/(?:cspreport|jserror))(?:[/?#]|$)|www\.gstatic\.com\/feedback\/|(?:[a-z0-9-]+\.)*gstatic\.com\/uservoice\/|support\.google\.com\/(?:inproduct_help|inapp)\/|ogs\.google\.com\/(?:u\/\d+\/)?widget\/app(?:[/?#]|$))/i;
+    /^(?:https?:)?\/\/(?:play\.google(?:apis)?\.com\/log(?:[/?#]|$)|firebaselogging(?:-pa)?\.googleapis\.com(?:[/?#]|$)|clientmetrics-pa\.googleapis\.com(?:[/?#]|$)|clienttracing-pa\.(?:clients6\.google|googleapis)\.com(?:[/?#]|$)|scone-pa\.clients6\.google\.com(?:[/?#]|$)|feedback-pa\.clients6\.google\.com(?:[/?#]|$)|feedback\.googleusercontent\.com(?:[/?#]|$)|csp\.withgoogle\.com(?:[/?#]|$)|(?:www\.)?google\.com\/(?:log(?:[/?#]|$)|gen_204(?:[/?#]|$)|generate_204(?:[/?#]|$)|pagead\/|ccm\/collect|tools\/feedback\/)|(?:www\.)?google\.fr\/pagead\/|(?:[a-z0-9-]+\.)*(?:(?:google-analytics|googletagmanager|googletagservices|googlesyndication|googleadservices)\.com|doubleclick\.net)(?:[/?#]|$)|analytics\.google\.com(?:[/?#]|$)|adservice\.google\.com(?:[/?#]|$)|clients1\.google\.com\/generate_204(?:[/?#]|$)|gemini\.google\.com\/(?:gen_204|generate_204|(?:u\/\d+\/)?_\/BardChatUi\/(?:cspreport|jserror))(?:[/?#]|$)|ogads-pa\.clients6\.google\.com(?:[/?#]|$)|www\.gstatic\.com\/feedback\/|(?:[a-z0-9-]+\.)*gstatic\.com\/uservoice\/|support\.google\.com\/(?:inproduct_help|inapp)\/|ogs\.google\.com\/(?:u\/\d+\/)?widget\/app(?:[/?#]|$))/i;
 
   const REL_BLOCK_RE = /^\/(?:gen_204|generate_204|(?:u\/\d+\/)?_\/BardChatUi\/(?:cspreport|jserror))(?:[/?#]|$)/i;
   const CLEARCUT_LOG_RE = /^(?:https?:)?\/\/(?:play\.google(?:apis)?|(?:www\.)?google)\.com\/log(?:[/?#]|$)/i;
@@ -344,17 +344,20 @@
     if (c0 === 104 && url.charCodeAt(4) === 115 && url.charCodeAt(7) === 47) {
       const h0 = url.charCodeAt(8);
       if (h0 === 103) {
-        if (url.startsWith("gemini.gstatic.com/", 8)) {
+        const h1 = url.charCodeAt(15);
+        if (h1 === 115 && url.startsWith("gemini.gstatic.com/", 8)) {
           const p0 = url.charCodeAt(27);
           if (p0 !== 117 && p0 !== 85) return false;
         } else if (
+          h1 === 103 &&
           url.startsWith("gemini.google.com/", 8) &&
-          (url.startsWith("_/BardChatUi/data/", 26) || isMultiAccountDataPath(url, 26))
+          ((url.charCodeAt(26) === 95 && url.charCodeAt(40) === 100 && url.startsWith("_/BardChatUi/data/", 26)) ||
+            isMultiAccountDataPath(url, 26))
         ) {
           return false;
         }
       } else if (h0 === 119) {
-        if (url.startsWith("www.gstatic.com/", 8)) {
+        if (url.charCodeAt(13) === 115 && url.startsWith("www.gstatic.com/", 8)) {
           const p0 = url.charCodeAt(24);
           if (p0 !== 102 && p0 !== 70 && p0 !== 117 && p0 !== 85) return false;
         }
@@ -367,7 +370,7 @@
       } else if (h0 === 108) {
         if (url.startsWith("lh3.googleusercontent.com/", 8)) return false;
       } else if (h0 === 97) {
-        if (url.startsWith("accounts.google.com/", 8)) return false;
+        if (url.charCodeAt(9) === 99 && url.startsWith("accounts.google.com/", 8)) return false;
       }
     }
 

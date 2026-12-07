@@ -187,7 +187,9 @@ fn patch_preferences_bytes(bytes: &[u8]) -> PatchOutcome {
             edits.push(Edit {
                 start: at,
                 end: at,
-                replacement: Cow::Owned(format!(r#"{prefix}"{UBLOCK_EXT_ID}":{UBLOCK_DISABLED_OBJ}"#)),
+                replacement: Cow::Owned(format!(
+                    r#"{prefix}"{UBLOCK_EXT_ID}":{UBLOCK_DISABLED_OBJ}"#
+                )),
             });
         } else if let Some(ext) = scan.extensions.span {
             let prefix = if ext.empty { "" } else { "," };
@@ -524,7 +526,12 @@ fn scan_ublock(bytes: &[u8], start: usize, depth: usize, out: &mut UblockInfo) -
     Some(span.end)
 }
 
-fn scan_settings(bytes: &[u8], start: usize, depth: usize, out: &mut SettingsInfo) -> Option<usize> {
+fn scan_settings(
+    bytes: &[u8],
+    start: usize,
+    depth: usize,
+    out: &mut SettingsInfo,
+) -> Option<usize> {
     if start >= bytes.len() || bytes[start] != b'{' {
         out.invalid_type = true;
         return parse_value(bytes, start, depth);
