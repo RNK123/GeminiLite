@@ -1,0 +1,70 @@
+PREFIX     ?= $(HOME)/.local
+BINDIR      = $(PREFIX)/bin
+APPDIR      = $(PREFIX)/share/applications
+ICONDIR     = $(PREFIX)/share/icons/hicolor/scalable/apps
+EXTDIR      = $(PREFIX)/share/gemini-lite/extension
+FLAGS_CONF  = $(HOME)/.config/helium-browser-flags.conf
+
+TARGET      = target/release/gemini-lite
+SOURCES     = Cargo.toml $(wildcard src/*.rs)
+EXT_FILES   = manifest.json rules.json perf.js clean.css clean.js
+
+.PHONY: all test check install uninstall clean
+
+all: $(TARGET)
+
+$(TARGET): $(SOURCES)
+	cargo build --release
+
+test:
+	cargo test
+
+check:
+	cargo clippy --all-targets -- -D warnings
+
+install: $(TARGET)
+	install -Dm755 $(TARGET) $(BINDIR)/gemini-lite
+	rm -rf "$(EXTDIR)/_metadata/generated_indexed_rulesets"
+	@for f in $(EXT_FILES); do \
+		install -Dm644 "extension/$$f" "$(EXTDIR)/$$f"; \
+	done
+	install -Dm644 assets/gemini-lite.svg $(ICONDIR)/gemini-lite.svg
+	install -Dm644 assets/gemini-lite.desktop $(APPDIR)/gemini-lite.desktop
+	@mkdir -p "$(HOME)/.config"
+	@if ! grep -qxF -- "--load-extension=$(EXTDIR)" "$(FLAGS_CONF)" 2>/dev/null; then \
+		printf '%s\n%s\n' "# GeminiLite Clean UI extension (auto-loaded by helium-wrapper)" "--load-extension=$(EXTDIR)" >> "$(FLAGS_CONF)"; \
+	fi
+	@if ! grep -q -- "^--ozone-platform-hint=" "$(FLAGS_CONF)" 2>/dev/null && \
+	    ! grep -q -- "^--ozone-platform=" "$(FLAGS_CONF)" 2>/dev/null; then \
+		printf '%s\n%s\n' "# GeminiLite native Wayland (crisp fractional scaling + 180 Hz frame pacing)" "--ozone-platform-hint=auto" >> "$(FLAGS_CONF)"; \
+	fi
+	@if ! grep -q -- "^--enable-features=" "$(FLAGS_CONF)" 2>/dev/null; then \
+		printf '%s\n%s\n' "# GeminiLite GPU acceleration (RADV Vulkan, matching Brave)" "--enable-features=Vulkan,DefaultANGLEVulkan,VulkanFromANGLE" >> "$(FLAGS_CONF)"; \
+	fi
+	@if ! grep -qxF -- "--enable-gpu-rasterization" "$(FLAGS_CONF)" 2>/dev/null; then \
+		printf '%s\n' "--enable-gpu-rasterization" >> "$(FLAGS_CONF)"; \
+	fi
+	@if ! grep -qxF -- "--enable-zero-copy" "$(FLAGS_CONF)" 2>/dev/null; then \
+		printf '%s\n' "--enable-zero-copy" >> "$(FLAGS_CONF)"; \
+	fi
+	@command -v gtk-update-icon-cache >/dev/null 2>&1 && gtk-update-icon-cache -f -t $(PREFIX)/share/icons/hicolor || true
+	@command -v update-desktop-database >/dev/null 2>&1 && update-desktop-database $(APPDIR) || true
+
+uninstall:
+	rm -f $(BINDIR)/gemini-lite $(ICONDIR)/gemini-lite.svg $(APPDIR)/gemini-lite.desktop
+	rm -rf $(PREFIX)/share/gemini-lite
+	@if [ -f "$(FLAGS_CONF)" ]; then \
+		sed -i \
+			-e '\|^# GeminiLite Clean UI|d' \
+			-e '\|^--load-extension=$(EXTDIR)$$|d' \
+			-e '\|^# GeminiLite native Wayland|d' \
+			-e '\|^--ozone-platform-hint=auto$$|d' \
+			-e '\|^# GeminiLite GPU acceleration|d' \
+			-e '\|^--enable-features=Vulkan,DefaultANGLEVulkan,VulkanFromANGLE$$|d' \
+			-e '\|^--enable-gpu-rasterization$$|d' \
+			-e '\|^--enable-zero-copy$$|d' \
+			"$(FLAGS_CONF)"; \
+	fi
+
+clean:
+	cargo clean

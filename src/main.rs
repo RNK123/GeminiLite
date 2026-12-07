@@ -1,0 +1,186 @@
+mod dbus;
+mod helium;
+mod kwin;
+mod prefs;
+
+use std::env;
+use std::path::PathBuf;
+
+use kwin::Action;
+
+const VERSION: &str = env!("CARGO_PKG_VERSION");
+
+#[derive(Debug, PartialEq, Eq)]
+enum CliAction {
+    Help,
+    Version,
+    ExtensionPath,
+    Close,
+    Toggle { isolated: bool },
+    Launch { isolated: bool },
+    FocusOrLaunch { isolated: bool },
+}
+
+fn print_usage() {
+    println!(
+        "GeminiLite {} - Client dédié ultra-rapide pour Google Gemini (Rust + Helium)\n\n\
+         Usage: gemini-lite [OPTIONS]\n\n\
+         Options:\n\
+         \x20 (aucune)                     Afficher/focus la fenêtre existante ou lancer Gemini (profil isolé ultra-léger)\n\
+         \x20 --toggle                     Afficher ou masquer la fenêtre\n\
+         \x20 --new-chat                   Ouvrir une nouvelle fenêtre / conversation Gemini\n\
+         \x20 --shared-profile             Utiliser le profil Helium partagé principal (composable avec --toggle/--new-chat)\n\
+         \x20 --isolated, --clean-profile  Profil isolé ultra-léger (mode par défaut, conservé par rétrocompatibilité)\n\
+         \x20 --close, --quit              Fermer la fenêtre Gemini existante\n\
+         \x20 --extension-path             Afficher le chemin de l'extension Clean UI\n\
+         \x20 -v, --version                Afficher la version\n\
+         \x20 -h, --help                   Afficher cette aide",
+        VERSION
+    );
+}
+
+pub fn home_dir() -> PathBuf {
+    env::var_os("HOME")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("."))
+}
+
+fn data_dir() -> PathBuf {
+    home_dir().join(".local/share/gemini-lite")
+}
+
+fn extension_path() -> PathBuf {
+    data_dir().join("extension")
+}
+
+fn profile_path() -> PathBuf {
+    data_dir().join("profile")
+}
+
+fn launch_gemini(isolated: bool) {
+    helium::launch(isolated, &extension_path(), &profile_path());
+}
+
+fn parse_args<I: IntoIterator<Item = String>>(args: I) -> Result<CliAction, String> {
+    let mut toggle = false;
+    let mut new_chat = false;
+    let mut close = false;
+    let mut isolated = true;
+    let mut explicit_profile = false;
+
+    for arg in args {
+        match arg.as_str() {
+            "-h" | "--help" => return Ok(CliAction::Help),
+            "-v" | "--version" => return Ok(CliAction::Version),
+            "--extension-path" => return Ok(CliAction::ExtensionPath),
+            "--close" | "--quit" => close = true,
+            "--new-chat" => new_chat = true,
+            "--toggle" => toggle = true,
+            "--isolated" | "--clean-profile" => {
+                isolated = true;
+                explicit_profile = true;
+            }
+            "--shared-profile" => {
+                isolated = false;
+                explicit_profile = true;
+            }
+            _ => return Err(arg),
+        }
+    }
+
+    if close {
+        Ok(CliAction::Close)
+    } else if toggle {
+        Ok(CliAction::Toggle { isolated })
+    } else if new_chat || explicit_profile {
+        Ok(CliAction::Launch { isolated })
+    } else {
+        Ok(CliAction::FocusOrLaunch { isolated })
+    }
+}
+
+fn main() {
+    match parse_args(env::args().skip(1)) {
+        Ok(CliAction::Help) => print_usage(),
+        Ok(CliAction::Version) => println!("GeminiLite {}", VERSION),
+        Ok(CliAction::ExtensionPath) => println!("{}", extension_path().display()),
+        Ok(CliAction::Close) => {
+            let _ = kwin::run_action(Action::Close);
+        }
+        Ok(CliAction::Toggle { isolated }) => {
+            if !kwin::run_action(Action::Toggle) {
+                launch_gemini(isolated);
+            }
+        }
+        Ok(CliAction::Launch { isolated }) => launch_gemini(isolated),
+        Ok(CliAction::FocusOrLaunch { isolated }) => {
+            if !kwin::run_action(Action::Focus) {
+                launch_gemini(isolated);
+            }
+        }
+        Err(other) => {
+            eprintln!("Option inconnue: {}", other);
+            print_usage();
+            std::process::exit(1);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn parse(args: &[&str]) -> Result<CliAction, String> {
+        parse_args(args.iter().map(|s| (*s).to_string()))
+    }
+
+    #[test]
+    fn test_parse_cli_flags() {
+        assert_eq!(parse(&[]), Ok(CliAction::FocusOrLaunch { isolated: true }));
+        assert_eq!(parse(&["-h"]), Ok(CliAction::Help));
+        assert_eq!(parse(&["--help"]), Ok(CliAction::Help));
+        assert_eq!(parse(&["-v"]), Ok(CliAction::Version));
+        assert_eq!(parse(&["--version"]), Ok(CliAction::Version));
+        assert_eq!(parse(&["--extension-path"]), Ok(CliAction::ExtensionPath));
+        assert_eq!(parse(&["--close"]), Ok(CliAction::Close));
+        assert_eq!(parse(&["--quit"]), Ok(CliAction::Close));
+        assert_eq!(
+            parse(&["--new-chat"]),
+            Ok(CliAction::Launch { isolated: true })
+        );
+        assert_eq!(
+            parse(&["--new-chat", "--shared-profile"]),
+            Ok(CliAction::Launch { isolated: false })
+        );
+        assert_eq!(
+            parse(&["--isolated"]),
+            Ok(CliAction::Launch { isolated: true })
+        );
+        assert_eq!(
+            parse(&["--clean-profile"]),
+            Ok(CliAction::Launch { isolated: true })
+        );
+        assert_eq!(
+            parse(&["--shared-profile"]),
+            Ok(CliAction::Launch { isolated: false })
+        );
+        assert_eq!(
+            parse(&["--toggle"]),
+            Ok(CliAction::Toggle { isolated: true })
+        );
+        assert_eq!(
+            parse(&["--toggle", "--isolated"]),
+            Ok(CliAction::Toggle { isolated: true })
+        );
+        assert_eq!(
+            parse(&["--toggle", "--shared-profile"]),
+            Ok(CliAction::Toggle { isolated: false })
+        );
+        assert_eq!(
+            parse(&["--shared-profile", "--toggle"]),
+            Ok(CliAction::Toggle { isolated: false })
+        );
+        assert_eq!(parse(&["--unknown"]), Err("--unknown".to_string()));
+    }
+}

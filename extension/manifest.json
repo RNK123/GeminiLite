@@ -1,0 +1,30 @@
+{
+  "manifest_version": 3,
+  "name": "GeminiLite Clean UI",
+  "version": "3.6.3",
+  "description": "Interface ultra-épurée, anti-trackers et optimisée pour Google Gemini",
+  "permissions": ["declarativeNetRequest"],
+  "declarative_net_request": {
+    "rule_resources": [
+      {
+        "id": "gemini_blocker",
+        "enabled": true,
+        "path": "rules.json"
+      }
+    ]
+  },
+  "content_scripts": [
+    {
+      "matches": ["https://gemini.google.com/*"],
+      "js": ["perf.js"],
+      "run_at": "document_start",
+      "world": "MAIN"
+    },
+    {
+      "matches": ["https://gemini.google.com/*"],
+      "css": ["clean.css"],
+      "js": ["clean.js"],
+      "run_at": "document_start"
+    }
+  ]
+}
