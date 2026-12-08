@@ -5,7 +5,7 @@ use std::process::{Command, Stdio};
 use std::thread;
 use std::time::Duration;
 
-use crate::dbus::{DBusConn, DBusMsg, MSG_METHOD_CALL, MethodCall, enc_str};
+use crate::dbus::{DBusConn, DBusMsg, MSG_METHOD_CALL, MethodCall, PortalTheme, enc_str};
 
 const KWIN_DEST: &str = "org.kde.KWin";
 const SCRIPTING_PATH: &str = "/Scripting";
@@ -37,8 +37,21 @@ impl Drop for TempFileGuard {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ActionOutcome {
+    pub handled: bool,
+    pub portal_theme: Option<PortalTheme>,
+}
+
 pub fn run_action(action: Action) -> bool {
-    run_action_dbus(action).unwrap_or_else(|| run_action_cli(action))
+    run_action_with_portal(action, false).handled
+}
+
+pub fn run_action_with_portal(action: Action, query_portal_on_miss: bool) -> ActionOutcome {
+    run_action_dbus_with_portal(action, query_portal_on_miss).unwrap_or_else(|| ActionOutcome {
+        handled: run_action_cli(action),
+        portal_theme: None,
+    })
 }
 
 fn runtime_dir() -> PathBuf {
@@ -162,7 +175,10 @@ fn execute_script_dbus(conn: &mut DBusConn, plugin: &str, js: &str) -> Option<bo
     found
 }
 
-fn run_action_dbus(action: Action) -> Option<bool> {
+fn run_action_dbus_with_portal(
+    action: Action,
+    query_portal_on_miss: bool,
+) -> Option<ActionOutcome> {
     let mut conn = DBusConn::connect()?;
     let plugin = format!("gemini_lite_{}", std::process::id());
     let callback_js = format!(
@@ -170,7 +186,12 @@ fn run_action_dbus(action: Action) -> Option<bool> {
         conn.unique_name()
     );
     let js = build_action_js(action, &callback_js);
-    execute_script_dbus(&mut conn, &plugin, &js)
+    let handled = execute_script_dbus(&mut conn, &plugin, &js)?;
+    let portal_theme = (!handled && query_portal_on_miss).then(|| conn.query_portal_theme());
+    Some(ActionOutcome {
+        handled,
+        portal_theme,
+    })
 }
 
 // ---------------------------------------------------------------------------

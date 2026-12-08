@@ -34,6 +34,13 @@ pub struct MethodCall<'a> {
     pub body: &'a [u8],
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PortalTheme {
+    Unavailable,
+    Light,
+    Dark,
+}
+
 pub struct DBusMsg {
     pub mtype: u8,
     pub flags: u8,
@@ -74,6 +81,31 @@ impl DBusMsg {
         let len = self.body_u32()? as usize;
         (4 + len < self.body.len())
             .then(|| String::from_utf8_lossy(&self.body[4..4 + len]).into_owned())
+    }
+
+    pub fn body_variant_u32(&self) -> Option<u32> {
+        let mut pos = 0usize;
+        for _ in 0..2 {
+            if pos >= self.body.len() {
+                return None;
+            }
+            let sig_len = self.body[pos] as usize;
+            if pos + 1 + sig_len >= self.body.len() || self.body[pos + 1 + sig_len] != 0 {
+                return None;
+            }
+            let sig = &self.body[pos + 1..pos + 1 + sig_len];
+            pos += sig_len + 2;
+            if sig == b"v" {
+                continue;
+            }
+            if sig == b"u" {
+                pos = (pos + 3) & !3;
+                return (pos + 4 <= self.body.len())
+                    .then(|| read_u32(self.endian, &self.body[pos..pos + 4]));
+            }
+            return None;
+        }
+        None
     }
 }
 
@@ -153,6 +185,30 @@ impl DBusConn {
 
     pub fn unique_name(&self) -> &str {
         &self.unique_name
+    }
+
+    pub fn query_portal_theme(&mut self) -> PortalTheme {
+        let mut body = Vec::with_capacity(64);
+        enc_str(&mut body, "org.freedesktop.appearance");
+        enc_str(&mut body, "color-scheme");
+        let Some(reply) = self.call_simple(&MethodCall {
+            dest: "org.freedesktop.portal.Desktop",
+            path: "/org/freedesktop/portal/desktop",
+            iface: "org.freedesktop.portal.Settings",
+            member: "Read",
+            sig: "ss",
+            body: &body,
+        }) else {
+            return PortalTheme::Unavailable;
+        };
+        if !reply.is_reply() {
+            return PortalTheme::Unavailable;
+        }
+        match reply.body_variant_u32() {
+            Some(1) => PortalTheme::Dark,
+            Some(_) => PortalTheme::Light,
+            None => PortalTheme::Unavailable,
+        }
     }
 
     pub fn set_read_timeout(&self, timeout: Duration) {
@@ -338,6 +394,12 @@ impl DBusConn {
             body,
         })
     }
+}
+
+pub fn query_portal_theme_oneshot() -> PortalTheme {
+    DBusConn::connect().map_or(PortalTheme::Unavailable, |mut conn| {
+        conn.query_portal_theme()
+    })
 }
 
 pub fn enc_str(buf: &mut Vec<u8>, s: &str) {
@@ -578,5 +640,39 @@ mod tests {
         assert_eq!(read_u32(b'l', &buf[8..12]), 1);
         assert_eq!(buf[12], b'c');
         assert_eq!(buf[13], 0);
+    }
+
+    #[test]
+    fn test_body_variant_u32() {
+        let make_msg = |endian: u8, body: Vec<u8>| DBusMsg {
+            mtype: MSG_METHOD_RETURN,
+            flags: 0,
+            endian,
+            serial: 1,
+            member: None,
+            reply_serial: Some(1),
+            sender: None,
+            body,
+        };
+
+        let nested_le = make_msg(b'l', vec![1, b'v', 0, 1, b'u', 0, 0, 0, 1, 0, 0, 0]);
+        assert_eq!(nested_le.body_variant_u32(), Some(1));
+
+        let single_be = make_msg(b'B', vec![1, b'u', 0, 0, 0, 0, 0, 2]);
+        assert_eq!(single_be.body_variant_u32(), Some(2));
+
+        let wrong_sig = make_msg(b'l', vec![1, b's', 0, 0, 1, 0, 0, 0, b'a', 0]);
+        assert_eq!(wrong_sig.body_variant_u32(), None);
+
+        let truncated = make_msg(b'l', vec![1, b'v', 0, 1, b'u', 0, 0, 0, 1]);
+        assert_eq!(truncated.body_variant_u32(), None);
+        assert_eq!(make_msg(b'l', vec![]).body_variant_u32(), None);
+    }
+
+    #[test]
+    fn test_portal_theme_live_roundtrip() {
+        if let Some(mut conn) = DBusConn::connect() {
+            let _ = conn.query_portal_theme();
+        }
     }
 }

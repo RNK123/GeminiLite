@@ -8,6 +8,7 @@ mod prefs;
 use std::env;
 use std::path::PathBuf;
 
+use dbus::PortalTheme;
 use kwin::Action;
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -64,8 +65,8 @@ fn profile_path() -> PathBuf {
     data_dir().join("profile")
 }
 
-fn launch_gemini(isolated: bool) {
-    helium::launch(isolated, &extension_path(), &profile_path());
+fn launch_gemini(isolated: bool, portal_theme: Option<PortalTheme>) {
+    helium::launch(isolated, &extension_path(), &profile_path(), portal_theme);
 }
 
 fn parse_args<I: IntoIterator<Item = String>>(args: I) -> Result<CliAction, String> {
@@ -139,14 +140,16 @@ fn main() {
             let _ = kwin::run_action(Action::Close);
         }
         Ok(CliAction::Toggle { isolated }) => {
-            if !kwin::run_action(Action::Toggle) {
-                launch_gemini(isolated);
+            let outcome = kwin::run_action_with_portal(Action::Toggle, isolated);
+            if !outcome.handled {
+                launch_gemini(isolated, outcome.portal_theme);
             }
         }
-        Ok(CliAction::Launch { isolated }) => launch_gemini(isolated),
+        Ok(CliAction::Launch { isolated }) => launch_gemini(isolated, None),
         Ok(CliAction::FocusOrLaunch { isolated }) => {
-            if !kwin::run_action(Action::Focus) {
-                launch_gemini(isolated);
+            let outcome = kwin::run_action_with_portal(Action::Focus, isolated);
+            if !outcome.handled {
+                launch_gemini(isolated, outcome.portal_theme);
             }
         }
         Err(other) => {

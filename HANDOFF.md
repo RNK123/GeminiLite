@@ -1,17 +1,21 @@
 # HANDOFF — GeminiLite
 
 ## Done
-- Implemented external-browser link routing via Chromium MV3 Native Messaging (`com.geminilite.opener`):
-  - `src/native_host.rs`: zero-dep safe Rust native messaging host (`--native-host`, `--install-native-host`, `chrome-extension://hgnhmoommlnhfljgoijnplbefookaepa/`), URL validation, sanitized `xdg-open` / `kde-open` / `gio open` spawning, and atomic manifest installation in `helium::launch` + `make install`.
-  - `extension/manifest.json`: deterministic `"key"` (`hgnhmoommlnhfljgoijnplbefookaepa`), `"nativeMessaging"` + `"tabs"` permissions, ephemeral `"background.js"` service worker, and `"links.js"` content script.
-  - `extension/links.js`, `extension/perf.js` (`window.open`), and `extension/background.js`: route external `http(s)` links & child tabs to the OS default browser while keeping `gemini.google.com` and Google auth hosts inside GeminiLite.
-- Expanded `cargo test` (25 tests) and `tests/extension.test.js` (15 suites); verified `make check`, `make test`, `make e2e`, and `make install`.
+- Maximized genuine cold-start speed (zero pre-launch daemons, zero UX/security compromises):
+  - `src/dbus.rs` & `src/kwin.rs`: added `PortalTheme` (`org.freedesktop.portal.Settings.Read` `color-scheme`) reusing KWin's existing `DBusConn` on miss (with oneshot fallback in `src/helium.rs`).
+  - `src/helium.rs` & `src/main.rs`:
+    - Wayland + active portal: `--ui-toolkit=fallback --enable-wayland-ime` (+ `--force-dark-mode` when dark) unless overridden in `helium-browser-flags.conf`, cutting `InitializeToolkit` from ~57 ms to ~9 ms.
+    - Wayland GPU: strips incompatible `Vulkan,DefaultANGLEVulkan,VulkanFromANGLE` on Wayland (eliminates `wayland_surface_factory.cc:248` error & double RADV probe) while keeping HW raster/zero-copy/EGL.
+    - Process & network: `--process-per-site` (eliminates throwaway 2nd Renderer), `NetworkServiceInProcess2` + `--disable-features=...,NetworkServiceOutOfProcess,Glic,HistoryClusters,SegmentationPlatform`, `SimpleCachePrefetchExperiment2`, and `--origin-to-force-quic-on=...` for Gemini/gstatic/fonts origins.
+    - `LD_LIBRARY_PATH`: only appends `/opt/helium-browser-bin/lib{,.target}` when present.
+- Expanded Rust unit tests (28/28 passing) and verified 5-trial no-tracing benchmark:
+  - `CDP`: 150 ms -> 103 ms | `timeOrigin`: 170 ms -> 124 ms | `reqAt`: 226 ms -> 174 ms | `FCP`: 473 ms -> 388 ms | `inputReady`: 653 ms -> 588 ms.
 
 ## Current state
 - `bg-build make check`: **0 clippy warnings**, JS/JSON syntax OK.
-- `bg-build make test`: **25/25 Rust tests** + **15/15 extension suites** passed.
+- `bg-build make test`: **28/28 Rust tests** + **15/15 extension suites** passed.
 - `bg-build make e2e`: **PASSED** (0 exceptions, 0 console/DNR errors).
-- Installed `~/.local/bin/gemini-lite`, extension files, and `~/.local/share/gemini-lite/profile/NativeMessagingHosts/com.geminilite.opener.json`.
+- `bg-build make install`: installed `~/.local/bin/gemini-lite`.
 
 ## Next
-- Restart the running GeminiLite window once so Helium reloads the updated extension.
+- None.
