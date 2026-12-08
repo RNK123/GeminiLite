@@ -7,7 +7,7 @@ FLAGS_CONF  = $(HOME)/.config/helium-browser-flags.conf
 
 TARGET      = target/release/gemini-lite
 SOURCES     = Cargo.toml $(wildcard src/*.rs)
-EXT_FILES   = manifest.json rules.json perf.js clean.css clean.js
+EXT_FILES   = manifest.json rules.json perf.js clean.css clean-core.js clean-dom.js clean.js
 
 .PHONY: all test check install uninstall clean
 

@@ -23,7 +23,7 @@
     {
       "matches": ["https://gemini.google.com/*"],
       "css": ["clean.css"],
-      "js": ["clean.js"],
+      "js": ["clean-core.js", "clean-dom.js", "clean.js"],
       "run_at": "document_start"
     }
   ]

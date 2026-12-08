@@ -6,8 +6,10 @@ const fs = require("fs");
 const path = require("path");
 const vm = require("vm");
 
-const EXT_DIR = path.resolve(__dirname, "..", "extension");
+const ROOT_DIR = path.resolve(__dirname, "..");
+const EXT_DIR = path.join(ROOT_DIR, "extension");
 const readExt = (name) => fs.readFileSync(path.join(EXT_DIR, name), "utf8");
+const readRoot = (name) => fs.readFileSync(path.join(ROOT_DIR, name), "utf8");
 
 let passed = 0;
 function test(name, fn) {
@@ -33,8 +35,37 @@ test("manifest.json: valid MV3, zero service worker, expected content scripts", 
   assert.strictEqual(m.content_scripts[0].world, "MAIN");
   assert.strictEqual(m.content_scripts[0].run_at, "document_start");
   assert.deepStrictEqual(m.content_scripts[1].css, ["clean.css"]);
-  assert.deepStrictEqual(m.content_scripts[1].js, ["clean.js"]);
+  assert.deepStrictEqual(m.content_scripts[1].js, ["clean-core.js", "clean-dom.js", "clean.js"]);
   assert.strictEqual(m.content_scripts[1].run_at, "document_start");
+});
+
+test("manifest.json & Makefile EXT_FILES: 100% synced with extension/ directory", () => {
+  const m = JSON.parse(readExt("manifest.json"));
+  const makefile = readRoot("Makefile");
+  const match = /^EXT_FILES\s*=\s*(.+)$/m.exec(makefile);
+  assert(match, "Makefile must define EXT_FILES");
+  const makeFiles = match[1].trim().split(/\s+/);
+  assert.strictEqual(new Set(makeFiles).size, makeFiles.length, "EXT_FILES must have no duplicates");
+
+  // Every file referenced in manifest.json must exist on disk and be listed in Makefile EXT_FILES
+  const manifestReferenced = new Set(["manifest.json"]);
+  for (const res of m.declarative_net_request.rule_resources) manifestReferenced.add(res.path);
+  for (const cs of m.content_scripts) {
+    for (const f of cs.js || []) manifestReferenced.add(f);
+    for (const f of cs.css || []) manifestReferenced.add(f);
+  }
+
+  for (const f of manifestReferenced) {
+    assert(fs.existsSync(path.join(EXT_DIR, f)), `manifest file missing on disk: ${f}`);
+    assert(makeFiles.includes(f), `Makefile EXT_FILES missing manifest file: ${f}`);
+  }
+
+  // Every file in EXT_FILES must exist on disk, and no orphan source files in extension/
+  const diskFiles = fs
+    .readdirSync(EXT_DIR)
+    .filter((f) => /\.(json|js|css)$/.test(f))
+    .sort();
+  assert.deepStrictEqual([...makeFiles].sort(), diskFiles, "Makefile EXT_FILES must match extension/ files");
 });
 
 test("rules.json: valid DNR rules, unique IDs, full domain coverage, connectivity probe allowed", () => {
@@ -439,6 +470,59 @@ test("perf.js: matchMedia, primes-tracing, PerformanceObserver, preconnect & ins
   assert.strictEqual(logoClicks, 0);
 });
 
+test("perf.js: raw UI boot, fetch Request/URL inputs, XHR json/blob, ReportingObserver & host guard", () => {
+  // Raw UI at boot: matchMedia reduction disabled & primes-tracing exposed
+  const rawEnv = createPerfEnv(true);
+  assert(rawEnv.docEl.classList.contains("gl-raw-ui"));
+  assert.strictEqual(rawEnv.sandbox.matchMedia("(prefers-reduced-motion: reduce)").passthrough, true);
+  const sym = Symbol.for("primes-tracing");
+  const bridge = { id: 1 };
+  rawEnv.sandbox[sym] = bridge;
+  assert.strictEqual(rawEnv.sandbox[sym], bridge);
+
+  // fetch with Request-like object, URL instance, and malformed URL
+  const env = createPerfEnv(false);
+  let clearcutRes = null;
+  let blocked204Res = null;
+  env.sandbox.fetch({ url: "https://play.google.com/log?format=json" }).then((r) => { clearcutRes = r; });
+  env.sandbox.fetch(new URL("https://firebaselogging-pa.googleapis.com/v1/firelog")).then((r) => { blocked204Res = r; });
+  assert.strictEqual(env.fetchPassed.length, 0);
+
+  // XHR json and blob response types for blocked Clearcut vs 204
+  const xJson = new env.sandbox.XMLHttpRequest();
+  xJson.responseType = "json";
+  xJson.open("POST", "https://play.google.com/log?format=json", false);
+  xJson.send();
+  assert.strictEqual(xJson.status, 200);
+  assert.strictEqual(xJson.response, null, "Clearcut XSSI prefix is not raw JSON, returns null safely");
+
+  const xBlob = new env.sandbox.XMLHttpRequest();
+  xBlob.responseType = "blob";
+  xBlob.open("GET", "https://clienttracing-pa.googleapis.com/v1/traces", false);
+  xBlob.send();
+  assert.strictEqual(xBlob.status, 204);
+  assert.deepStrictEqual(Array.from(xBlob.response.parts), []);
+
+  // ReportingObserver neutralized safely
+  const ro = new env.sandbox.ReportingObserver(() => {});
+  assert.strictEqual(ro.observe(), undefined);
+  assert.strictEqual(ro.disconnect(), undefined);
+  assert.deepStrictEqual(Array.from(ro.takeRecords()), []);
+
+  // Non-gemini hostname early return leaves globals untouched
+  const otherBeacon = [];
+  const otherSandbox = {
+    location: { hostname: "example.com", href: "https://example.com/" },
+    navigator: { sendBeacon: (u) => { otherBeacon.push(u); return true; } },
+  };
+  otherSandbox.window = otherSandbox;
+  otherSandbox.globalThis = otherSandbox;
+  vm.createContext(otherSandbox);
+  vm.runInContext(readExt("perf.js"), otherSandbox);
+  otherSandbox.navigator.sendBeacon("https://play.google.com/log");
+  assert.strictEqual(otherBeacon.length, 1, "perf.js must be a complete no-op off gemini.google.com");
+});
+
 // ============================================================================
 // 4. clean.js DOM decluttering, protection & MutationObserver verification
 // ============================================================================
@@ -569,6 +653,96 @@ function el(tag, attrs, classes, ...children) {
 
 const isHidden = (n) => n.getAttribute("data-gl-hidden") === "1";
 
+const CLEAN_SCRIPTS = JSON.parse(readExt("manifest.json")).content_scripts[1].js;
+
+function createCleanEnv(html, opts = {}) {
+  const {
+    hostname = "gemini.google.com",
+    rawAtBoot = false,
+    readyState = "complete",
+    initialNow = 1000,
+    runIdleImmediately = true,
+  } = opts;
+
+  const observers = [];
+  const listeners = {};
+  const storage = new Map();
+  if (rawAtBoot) storage.set("gl_raw_ui", "1");
+
+  let clock = initialNow;
+  let nextTimerId = 1;
+  const timers = new Map();
+  const idleCallbacks = [];
+
+  class MockMO {
+    constructor(cb) {
+      this.cb = cb;
+      this.observed = [];
+      observers.push(this);
+    }
+    observe(target, config) { this.observed.push({ target, config }); }
+    disconnect() { this.disconnected = true; }
+  }
+
+  const sandbox = {
+    location: { hostname },
+    localStorage: {
+      getItem: (k) => (storage.has(k) ? storage.get(k) : null),
+      setItem: (k, v) => storage.set(k, String(v)),
+    },
+    performance: { now: () => clock },
+    Date,
+    Math,
+    Object,
+    Set,
+    Map,
+    WeakMap,
+    WeakSet,
+    MutationObserver: MockMO,
+    setTimeout: (fn, ms) => {
+      const id = nextTimerId++;
+      timers.set(id, { fn, ms });
+      return id;
+    },
+    clearTimeout: (id) => { timers.delete(id); },
+    requestIdleCallback: (fn) => {
+      if (runIdleImmediately) fn();
+      else idleCallbacks.push(fn);
+    },
+    document: {
+      documentElement: html,
+      readyState,
+      querySelector: (s) => html.querySelector(s),
+      querySelectorAll: (s) => html.querySelectorAll(s),
+      addEventListener: (ev, fn) => { (listeners[ev] ||= []).push(fn); },
+    },
+    addEventListener: (ev, fn) => { (listeners[ev] ||= []).push(fn); },
+  };
+  sandbox.window = sandbox;
+  sandbox.globalThis = sandbox;
+  vm.createContext(sandbox);
+  for (const script of CLEAN_SCRIPTS) {
+    vm.runInContext(readExt(script), sandbox);
+  }
+
+  const flushTimers = () => {
+    const entries = Array.from(timers.entries());
+    timers.clear();
+    for (const [, t] of entries) t.fn();
+  };
+
+  return {
+    sandbox,
+    observers,
+    listeners,
+    storage,
+    timers,
+    idleCallbacks,
+    setNow: (t) => { clock = t; },
+    flushTimers,
+  };
+}
+
 test("clean.js: nav declutter, protected routes/projects, header, disclaimer, menus & Ctrl+Shift+U", () => {
   const html = el("html");
   const body = el("body");
@@ -613,42 +787,11 @@ test("clean.js: nav declutter, protected routes/projects, header, disclaimer, me
   body.appendChild(el("chat-app", {}, [], sidenav, header, inputGradient));
   body.appendChild(overlay);
 
-  const observers = [];
-  const listeners = {};
-  const storage = new Map();
+  const { sandbox, observers, listeners, storage } = createCleanEnv(html);
 
-  class MockMO {
-    constructor(cb) { this.cb = cb; observers.push(this); }
-    observe() {}
-    disconnect() {}
-  }
-
-  const sandbox = {
-    location: { hostname: "gemini.google.com" },
-    localStorage: { getItem: (k) => storage.get(k) || null, setItem: (k, v) => storage.set(k, v) },
-    performance: { now: () => 1000 },
-    Date,
-    Math,
-    Set,
-    Map,
-    WeakMap,
-    WeakSet,
-    MutationObserver: MockMO,
-    setTimeout: () => 1,
-    clearTimeout: () => {},
-    requestIdleCallback: (fn) => fn(),
-    document: {
-      documentElement: html,
-      readyState: "complete",
-      querySelector: (s) => html.querySelector(s),
-      querySelectorAll: (s) => html.querySelectorAll(s),
-      addEventListener: (ev, fn) => { (listeners[ev] ||= []).push(fn); },
-    },
-    addEventListener: (ev, fn) => { (listeners[ev] ||= []).push(fn); },
-  };
-  sandbox.window = sandbox;
-  vm.createContext(sandbox);
-  vm.runInContext(readExt("clean.js"), sandbox);
+  // Ephemeral module bridge must be deleted after load (zero global leak)
+  assert.strictEqual(sandbox.__glClean, undefined, "__glClean bridge must be removed after boot");
+  assert.strictEqual(Object.prototype.hasOwnProperty.call(sandbox, "__glClean"), false);
 
   // Nav assertions
   assert(!isHidden(newChatRow), "New Chat must be protected");
@@ -687,6 +830,204 @@ test("clean.js: nav declutter, protected routes/projects, header, disclaimer, me
   assert(prevented);
   assert(html.classList.contains("gl-raw-ui"));
   assert.strictEqual(storage.get("gl_raw_ui"), "1");
+});
+
+test("clean.js: nav heuristics (always-hide tags, icons, external hrefs, meta, location climbing) & host guard", () => {
+  // Non-Gemini hostname exits early without attaching observers or touching DOM
+  const foreignHtml = el("html", {}, [], el("body", {}, [], el("bard-sidenav", {}, [], el("my-stuff-side-nav-entry-button"))));
+  const foreign = createCleanEnv(foreignHtml, { hostname: "docs.google.com" });
+  assert.strictEqual(foreign.observers.length, 0);
+  assert.strictEqual(foreign.sandbox.__glClean, undefined);
+  assert(!isHidden(foreignHtml.querySelector("my-stuff-side-nav-entry-button")));
+
+  // Comprehensive nav item cases
+  const html = el("html");
+  const body = el("body");
+  html.appendChild(body);
+
+  const alwaysHideTag = el("my-stuff-side-nav-entry-button", {}, [], el("button", {}, [], "Anything"));
+  const hideByIcon = el("gem-nav-list-item", {}, [],
+    el("button", {}, [], el("mat-icon", {}, ["material-icons"], "science"), el("span", {}, [], "Preview"))
+  );
+  const protectByIcon = el("gem-nav-list-item", {}, [],
+    el("button", {}, [], el("mat-icon", { fonticon: "search" }), el("span", {}, [], "Labs"))
+  );
+  const hideByExtHref = el("gem-nav-list-item", {}, [],
+    el("a", { href: "https://myactivity.google.com/product/gemini" }, [], "History")
+  );
+  const hideByMeta = el("gem-nav-list-item", {}, [],
+    el("button", { mattooltip: "Explore Google Labs" }, [], "Try")
+  );
+  const hideByTestId = el("gem-nav-list-item", {}, [],
+    el("button", { "data-test-id": "help-and-support-button" }, [], "Info")
+  );
+  const protectByTestId = el("gem-nav-list-item", { "data-test-id": "projects-side-nav-entry-button" }, [],
+    el("a", { href: "/labs" }, [], "Gems")
+  );
+  const protectNotebookRoute = el("gem-nav-list-item", {}, [],
+    el("a", { href: "/notebook/nb_98765" }, [], "Images")
+  );
+  const protectGemRoute = el("gem-nav-list-item", {}, [],
+    el("a", { href: "/gem/custom1234" }, [], "Code")
+  );
+
+  // Location button inside nested divs next to conversations-list must stop before swallowing conversations
+  const convList = el("conversations-list", {}, [], el("a", { href: "/app/chat1234" }, [], "My Chat"));
+  const locInnerBox = el("div", {}, [], el("span", {}, [], "Paris, France"), el("button", {}, [], "Update location"));
+  const locOuterStop = el("div", {}, [], convList, locInnerBox);
+
+  const sidenav = el("bard-sidenav", {}, [],
+    alwaysHideTag, hideByIcon, protectByIcon, hideByExtHref, hideByMeta,
+    hideByTestId, protectByTestId, protectNotebookRoute, protectGemRoute, locOuterStop
+  );
+  body.appendChild(sidenav);
+
+  createCleanEnv(html);
+
+  assert(isHidden(alwaysHideTag), "ALWAYS_HIDE_NAV_TAGS must be hidden");
+  assert(isHidden(hideByIcon), "HIDE_ICONS (science) must hide row");
+  assert(!isHidden(protectByIcon), "PROTECT_ICONS (search) must override hide label");
+  assert(isHidden(hideByExtHref), "myactivity.google.com href must hide row");
+  assert(isHidden(hideByMeta), "mattooltip matching HIDE_META_RE must hide row");
+  assert(isHidden(hideByTestId), "HIDE_TESTID_RE must hide row");
+  assert(!isHidden(protectByTestId), "PROTECT_TESTIDS must always be protected");
+  assert(!isHidden(protectNotebookRoute), "/notebook/<id> route must be protected");
+  assert(!isHidden(protectGemRoute), "/gem/<id> route must be protected");
+  assert(isHidden(locInnerBox), "Location box div must be hidden");
+  assert(!isHidden(locOuterStop), "Location climbing must stop before conversations-list");
+  assert(!isHidden(convList), "conversations-list must never be hidden");
+});
+
+test("clean.js: header Google Apps host guard, submenu preservation & non-settings menus", () => {
+  const html = el("html");
+  const body = el("body");
+  html.appendChild(body);
+
+  // 1. #gbwa that unexpectedly wraps an account img must only hide the button, not #gbwa
+  const appsBtnInSharedGbwa = el("a", { "aria-label": "Google Apps" });
+  const sharedGbwa = el("div", { id: "gbwa" }, [], appsBtnInSharedGbwa, el("img", { src: "https://lh3.googleusercontent.com/avatar" }));
+
+  // 2. Non-#gbwa structural wrapper next to account widget hides wrapper, leaves account untouched
+  const appsBtnStructural = el("a", { "aria-label": "Google Apps" });
+  const appsStructuralWrap = el("div", {}, [], el("div", {}, [], appsBtnStructural));
+  const accountWidget = el("div", {}, [], el("a", { href: "https://accounts.google.com", "aria-label": "Google Account" }, [], "Upgrade"));
+  const header = el("header", {}, [], sharedGbwa, el("div", {}, [], appsStructuralWrap, accountWidget));
+
+  // 3. Settings menu with nested Theme submenu: submenu items must NOT be hidden!
+  const subDark = el("button", { role: "menuitem" }, [], "Sombre");
+  const subLight = el("button", { role: "menuitem" }, [], "Clair");
+  const themeSubmenu = el("div", {}, ["submenu-container"], subDark, subLight);
+  const themeItem = el("gem-menu-item", {}, [], "Thème", themeSubmenu);
+  const limitsItem = el("gem-menu-item", {}, [], "Limites d'utilisation");
+  const shortcutsItem = el("gem-menu-item", {}, [], "Raccourcis clavier");
+  const settingsMenu = el("gem-menu", {}, [], themeItem, limitsItem, shortcutsItem);
+
+  // 4. Non-settings conversation context menu: keep Pin/Rename/Delete + divider, hide only Activité
+  const pinItem = el("button", { role: "menuitem" }, [], "Épingler");
+  const delItem = el("button", { role: "menuitem" }, [], "Supprimer");
+  const actItem = el("button", { role: "menuitem" }, [], "Activité");
+  const ctxDivider = el("hr");
+  const convMenu = el("div", { role: "menu" }, [], pinItem, delItem, ctxDivider, actItem);
+
+  const overlay = el("div", {}, ["cdk-overlay-container"], settingsMenu, convMenu);
+  body.appendChild(header);
+  body.appendChild(overlay);
+
+  createCleanEnv(html);
+
+  assert(isHidden(appsBtnInSharedGbwa), "Apps button inside guarded #gbwa must be hidden");
+  assert(!isHidden(sharedGbwa), "#gbwa containing account guard img must NOT be hidden");
+  assert(isHidden(appsStructuralWrap), "Structural Apps wrapper sibling of account widget must be hidden");
+  assert(!isHidden(accountWidget), "Account widget must remain visible");
+
+  assert(!isHidden(themeItem), "Settings: Thème kept");
+  assert(!isHidden(limitsItem), "Settings: Limites d'utilisation kept");
+  assert(isHidden(shortcutsItem), "Settings: Raccourcis clavier hidden");
+  assert(!isHidden(subDark) && !isHidden(subLight), "Nested submenu options must remain untouched");
+
+  assert(!isHidden(pinItem) && !isHidden(delItem), "Non-settings menu actions must stay visible");
+  assert(!isHidden(ctxDivider), "Non-settings menu dividers must stay visible");
+  assert(isHidden(actItem), "Non-settings menu 'Activité' must be hidden");
+});
+
+test("clean.js: disclaimer guards, skip subtrees, sidebar transition deferral & live mutations", () => {
+  const html = el("html");
+  const body = el("body");
+  html.appendChild(body);
+
+  const toggleBtn = el("chat-app-side-nav-menu-button", {}, [], el("button", { "aria-label": "Menu principal" }));
+  const sidenav = el("bard-sidenav", {}, [], toggleBtn);
+  const header = el("header", {}, []);
+
+  // Model response containing disclaimer text must NEVER be hidden
+  const modelRespWrap = el("div", {}, [], el("model-response", {}, [], "Gemini can make mistakes."));
+  const explicitDisclaimer = el("hallucination-disclaimer", {}, [], "Disclaimer");
+  const inputArea = el("input-area-v2", {}, [], el("rich-textarea", { contenteditable: "true" }));
+  const inputContainer = el("input-container", {}, [], modelRespWrap, inputArea, explicitDisclaimer);
+
+  const overlay = el("div", {}, ["cdk-overlay-container"]);
+  body.appendChild(el("chat-app", {}, [], sidenav, header, inputContainer));
+  body.appendChild(overlay);
+
+  const env = createCleanEnv(html, { initialNow: 1000, runIdleImmediately: false });
+  const mainObs = env.observers[0];
+
+  assert(isHidden(explicitDisclaimer), "Explicit <hallucination-disclaimer> must be hidden");
+  assert(!isHidden(modelRespWrap), "Container holding <model-response> must never be hidden");
+
+  // 1. Trigger sidebar transition via pointerdown on toggle button -> freezes DOM mutations for 340ms
+  env.listeners.pointerdown[0]({ button: 0, target: toggleBtn.firstElementChild });
+  assert(env.timers.size >= 1, "Sidebar toggle must arm deferred flush timer");
+
+  // Inject nav + header clutter during transition window (t = 1100 < 1340): must be deferred!
+  const lateGems = el("gem-nav-list-item", {}, [], el("a", { href: "/gems" }, [], "Gems"));
+  sidenav.appendChild(lateGems);
+  const lateUpsell = el("upsell-button", {}, [], el("button", {}, [], "Upgrade"));
+  header.appendChild(lateUpsell);
+
+  mainObs.cb([
+    { type: "childList", target: sidenav, addedNodes: [lateGems] },
+    { type: "childList", target: header, addedNodes: [lateUpsell] },
+  ]);
+  assert(!isHidden(lateGems), "Nav cleanup must be deferred during sidebar transition");
+  assert(!isHidden(lateUpsell), "Header cleanup must be deferred during sidebar transition");
+
+  // Advance clock past transition window (1000 + 340 = 1340) and flush timer -> deferred sweep runs!
+  env.setNow(1400);
+  env.flushTimers();
+  assert(isHidden(lateGems), "Deferred nav item must be hidden after transition flush");
+  assert(isHidden(lateUpsell), "Deferred header upsell must be hidden after transition flush");
+
+  // 2. Overlay tooltip noise is ignored; real menu triggers cleanSettingsMenus
+  const tooltipPane = el("div", {}, ["cdk-overlay-pane"], el("mat-tooltip-component", {}, [], "Tip"));
+  overlay.appendChild(tooltipPane);
+  mainObs.cb([{ type: "childList", target: overlay, addedNodes: [tooltipPane] }]);
+  assert(!isHidden(tooltipPane));
+
+  // 3. Attribute mutation on existing nav link dynamically changing href to /labs hides row
+  const dynamicLink = el("a", { href: "/app/init1234" }, [], "Dynamic");
+  const dynamicRow = el("gem-nav-list-item", {}, [], dynamicLink);
+  sidenav.appendChild(dynamicRow);
+  mainObs.cb([{ type: "childList", target: sidenav, addedNodes: [dynamicRow] }]);
+  assert(!isHidden(dynamicRow));
+  dynamicLink.setAttribute("href", "/labs");
+  mainObs.cb([{ type: "attributes", target: dynamicLink, attributeName: "href" }]);
+  assert(isHidden(dynamicRow), "Dynamic href change to /labs must invalidate nav cache and hide row");
+
+  // 4. Raw UI at boot skips cleaning until Ctrl+Shift+U toggles back to clean UI
+  const rawHtml = el("html");
+  const rawBody = el("body");
+  rawHtml.appendChild(rawBody);
+  const rawGems = el("gem-nav-list-item", {}, [], el("a", { href: "/gems" }, [], "Gems"));
+  rawBody.appendChild(el("bard-sidenav", {}, [], rawGems));
+
+  const rawEnv = createCleanEnv(rawHtml, { rawAtBoot: true });
+  assert(rawHtml.classList.contains("gl-raw-ui"));
+  assert(!isHidden(rawGems), "Raw UI at boot must not hide elements");
+  rawEnv.listeners.keydown[0]({ ctrlKey: true, shiftKey: true, altKey: false, key: "u", preventDefault: () => {} });
+  assert(!rawHtml.classList.contains("gl-raw-ui"));
+  assert.strictEqual(rawEnv.storage.get("gl_raw_ui"), "0");
+  assert(isHidden(rawGems), "Toggling out of raw UI must immediately run fullPass()");
 });
 
 console.log(`All ${passed} extension tests passed.`);
