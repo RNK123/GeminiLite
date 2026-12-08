@@ -1,4 +1,5 @@
 mod dbus;
+mod diag;
 mod helium;
 mod kwin;
 mod prefs;
@@ -15,6 +16,7 @@ enum CliAction {
     Help,
     Version,
     ExtensionPath,
+    Logs,
     Close,
     Toggle { isolated: bool },
     Launch { isolated: bool },
@@ -33,6 +35,7 @@ fn print_usage() {
          \x20 --isolated, --clean-profile  Profil isolé ultra-léger (mode par défaut, conservé par rétrocompatibilité)\n\
          \x20 --close, --quit              Fermer la fenêtre Gemini existante\n\
          \x20 --extension-path             Afficher le chemin de l'extension Clean UI\n\
+         \x20 --logs                       Afficher les derniers logs de diagnostic locaux\n\
          \x20 -v, --version                Afficher la version\n\
          \x20 -h, --help                   Afficher cette aide",
         VERSION
@@ -74,6 +77,7 @@ fn parse_args<I: IntoIterator<Item = String>>(args: I) -> Result<CliAction, Stri
             "-h" | "--help" => return Ok(CliAction::Help),
             "-v" | "--version" => return Ok(CliAction::Version),
             "--extension-path" => return Ok(CliAction::ExtensionPath),
+            "--logs" => return Ok(CliAction::Logs),
             "--close" | "--quit" => close = true,
             "--new-chat" => new_chat = true,
             "--toggle" => toggle = true,
@@ -101,10 +105,24 @@ fn parse_args<I: IntoIterator<Item = String>>(args: I) -> Result<CliAction, Stri
 }
 
 fn main() {
+    diag::install_panic_hook(data_dir());
     match parse_args(env::args().skip(1)) {
         Ok(CliAction::Help) => print_usage(),
         Ok(CliAction::Version) => println!("GeminiLite {}", VERSION),
         Ok(CliAction::ExtensionPath) => println!("{}", extension_path().display()),
+        Ok(CliAction::Logs) => {
+            let lines = diag::read_recent(&data_dir(), 50);
+            if lines.is_empty() {
+                println!(
+                    "Aucun log de diagnostic ({}).",
+                    diag::log_path(&data_dir()).display()
+                );
+            } else {
+                for line in lines {
+                    println!("{}", line);
+                }
+            }
+        }
         Ok(CliAction::Close) => {
             let _ = kwin::run_action(Action::Close);
         }
@@ -143,6 +161,7 @@ mod tests {
         assert_eq!(parse(&["-v"]), Ok(CliAction::Version));
         assert_eq!(parse(&["--version"]), Ok(CliAction::Version));
         assert_eq!(parse(&["--extension-path"]), Ok(CliAction::ExtensionPath));
+        assert_eq!(parse(&["--logs"]), Ok(CliAction::Logs));
         assert_eq!(parse(&["--close"]), Ok(CliAction::Close));
         assert_eq!(parse(&["--quit"]), Ok(CliAction::Close));
         assert_eq!(

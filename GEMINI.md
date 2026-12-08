@@ -5,11 +5,13 @@ Lightweight zero-dependency Rust launcher (`gemini-lite`) + Helium browser Clean
 ## Commands (wrap heavy runs with `bg-build`)
 - Release build: `bg-build cargo build --release` (or `bg-build make`)
 - Tests: `bg-build make test` (`cargo test` + `node tests/extension.test.js`)
-- Lint: `bg-build cargo clippy --all-targets -- -D warnings`
+- E2E browser log check: `bg-build make e2e` (`tests/e2e-chromium-logs.mjs`)
+- Lint: `bg-build make check` (`cargo clippy --all-targets -- -D warnings` + extension JS/JSON syntax)
+- Diagnostics: `gemini-lite --logs` (or `make logs` → `~/.local/share/gemini-lite/diagnostics.log`)
 - Install locally: `bg-build make install`
 
 ## Architecture
-- `src/` (Rust 2024, `opt-level = "z"`, LTO, zero crate deps, all < 770 lines): `main.rs`, `helium.rs`, `prefs.rs`, `dbus.rs`, `kwin.rs`.
+- `src/` (Rust 2024, `opt-level = "z"`, LTO, zero crate deps, all < 770 lines): `main.rs`, `diag.rs`, `helium.rs`, `prefs.rs`, `dbus.rs`, `kwin.rs`.
 - `extension/`: `manifest.json`, `rules.json`, `perf.js`, `clean.css`, `clean-core.js`, `clean-dom.js`, `clean.js` (loaded in order by `manifest.json` and kept synced with `Makefile` `EXT_FILES`).
 - `tests/`: `extension.test.js` (zero-dep Node.js MV3/CSS/JS verification suite, 12 suites).
 - `assets/`: `gemini-lite.desktop`, `gemini-lite.svg`.
