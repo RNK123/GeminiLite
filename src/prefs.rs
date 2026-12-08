@@ -12,7 +12,6 @@ const INITIAL_PREFERENCES: &[u8] = br#"{"extensions":{"settings":{"blockjmkbacgj
 ///   built-in `uBlock Origin` component extension (which otherwise loads 52 MB of data,
 ///   runs synchronous `webRequestBlocking` on every Gemini request, and disables Chromium
 ///   DNS/TLS network prediction) while leaving all other preferences untouched.
-/// - Removes residual uBlock storage directories once confirmed disabled.
 pub fn prepare_isolated_profile(profile_dir: &Path) {
     // Chromium's SingletonLock is typically a dangling symlink, so use symlink_metadata().
     if fs::symlink_metadata(profile_dir.join("SingletonLock")).is_ok() {
@@ -22,42 +21,18 @@ pub fn prepare_isolated_profile(profile_dir: &Path) {
     let default_dir = profile_dir.join("Default");
     let prefs_path = default_dir.join("Preferences");
 
-    let ublock_disabled = match fs::read(&prefs_path) {
-        Ok(content) => match patch_preferences_bytes(&content) {
-            PatchOutcome::AlreadyClean => true,
-            PatchOutcome::Patched(updated) => write_atomic(&prefs_path, &updated).is_ok(),
-            PatchOutcome::Untouched => false,
-        },
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-            if fs::create_dir_all(&default_dir).is_err() {
-                return;
+    match fs::read(&prefs_path) {
+        Ok(content) => {
+            if let PatchOutcome::Patched(updated) = patch_preferences_bytes(&content) {
+                let _ = write_atomic(&prefs_path, &updated);
             }
-            write_atomic(&prefs_path, INITIAL_PREFERENCES).is_ok()
         }
-        Err(_) => return,
-    };
-
-    if ublock_disabled {
-        cleanup_ublock_storage(&default_dir);
-    }
-}
-
-fn cleanup_ublock_storage(default_dir: &Path) {
-    let paths = [
-        default_dir
-            .join("Local Extension Settings")
-            .join(UBLOCK_EXT_ID),
-        default_dir.join("IndexedDB").join(format!(
-            "chrome-extension_{UBLOCK_EXT_ID}_0.indexeddb.leveldb"
-        )),
-        default_dir
-            .join("IndexedDB")
-            .join(format!("chrome-extension_{UBLOCK_EXT_ID}_0.indexeddb.blob")),
-    ];
-    for path in paths {
-        if fs::symlink_metadata(&path).is_ok() {
-            let _ = fs::remove_dir_all(&path);
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            if fs::create_dir_all(&default_dir).is_ok() {
+                let _ = write_atomic(&prefs_path, INITIAL_PREFERENCES);
+            }
         }
+        Err(_) => {}
     }
 }
 
@@ -749,20 +724,15 @@ mod tests {
 
         // 2. Existing profile with SingletonLock (dangling symlink) is NOT touched.
         let p_locked = base.join("locked");
-        let ublock_les = p_locked
-            .join("Default/Local Extension Settings")
-            .join(UBLOCK_EXT_ID);
-        fs::create_dir_all(&ublock_les).unwrap();
+        fs::create_dir_all(p_locked.join("Default")).unwrap();
         symlink("localhost-999999", p_locked.join("SingletonLock")).unwrap();
         prepare_isolated_profile(&p_locked);
         assert!(!p_locked.join("Default/Preferences").exists());
-        assert!(ublock_les.exists());
 
-        // 3. Removing SingletonLock allows patching + cleanup of uBlock storage dirs.
+        // 3. Removing SingletonLock allows pre-initializing Preferences.
         fs::remove_file(p_locked.join("SingletonLock")).unwrap();
         prepare_isolated_profile(&p_locked);
         assert!(p_locked.join("Default/Preferences").exists());
-        assert!(!ublock_les.exists());
 
         let _ = fs::remove_dir_all(&base);
     }
