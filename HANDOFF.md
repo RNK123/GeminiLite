@@ -1,13 +1,17 @@
 # HANDOFF — GeminiLite
 
 ## Done
-- Modularized `extension/clean.js` (1,369 → 619 lines) into ordered MV3 scripts: `extension/clean-core.js` (390 lines), `extension/clean-dom.js` (520 lines), and `extension/clean.js` (619 lines); updated `extension/manifest.json` and `Makefile` `EXT_FILES` in lockstep.
-- Expanded `tests/extension.test.js` from 7 → 12 suites (covering manifest/`Makefile` sync, `perf.js` raw-UI/Request/URL/XHR/ReportingObserver/host-guard, and `clean*.js` nav heuristics, header/submenu guards, disclaimer & live mutations).
-- Updated `GEMINI.md` and verified release binary + `make test`.
+- Implemented external-browser link routing via Chromium MV3 Native Messaging (`com.geminilite.opener`):
+  - `src/native_host.rs`: zero-dep safe Rust native messaging host (`--native-host`, `--install-native-host`, `chrome-extension://hgnhmoommlnhfljgoijnplbefookaepa/`), URL validation, sanitized `xdg-open` / `kde-open` / `gio open` spawning, and atomic manifest installation in `helium::launch` + `make install`.
+  - `extension/manifest.json`: deterministic `"key"` (`hgnhmoommlnhfljgoijnplbefookaepa`), `"nativeMessaging"` + `"tabs"` permissions, ephemeral `"background.js"` service worker, and `"links.js"` content script.
+  - `extension/links.js`, `extension/perf.js` (`window.open`), and `extension/background.js`: route external `http(s)` links & child tabs to the OS default browser while keeping `gemini.google.com` and Google auth hosts inside GeminiLite.
+- Expanded `cargo test` (25 tests) and `tests/extension.test.js` (15 suites); verified `make check`, `make test`, `make e2e`, and `make install`.
 
 ## Current state
-- All source files (`src/*.rs` & `extension/*.js`) are under 770 lines.
-- `bg-build cargo test`: **19/19 passed**; `node tests/extension.test.js`: **12/12 passed**; `bg-build cargo clippy --all-targets -- -D warnings`: **0 warnings**; `target/release/gemini-lite` clean (401 KB, 0 crate deps).
+- `bg-build make check`: **0 clippy warnings**, JS/JSON syntax OK.
+- `bg-build make test`: **25/25 Rust tests** + **15/15 extension suites** passed.
+- `bg-build make e2e`: **PASSED** (0 exceptions, 0 console/DNR errors).
+- Installed `~/.local/bin/gemini-lite`, extension files, and `~/.local/share/gemini-lite/profile/NativeMessagingHosts/com.geminilite.opener.json`.
 
 ## Next
-- Run `bg-build make install` and restart GeminiLite window when convenient to deploy the modular extension files.
+- Restart the running GeminiLite window once so Helium reloads the updated extension.

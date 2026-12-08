@@ -52,9 +52,16 @@ const ISOLATED_COLD_START_FLAGS: &[&str] = &[
 ];
 
 pub fn launch(isolated: bool, ext_dir: &Path, profile_dir: &Path) {
+    let host_bin = crate::native_host::resolve_host_binary();
     if isolated {
         let _ = fs::create_dir_all(profile_dir);
         prefs::prepare_isolated_profile(profile_dir);
+        let _ = crate::native_host::ensure_manifest(profile_dir, &host_bin);
+    } else {
+        let shared_dir = crate::native_host::shared_helium_profile_dir();
+        if fs::metadata(&shared_dir).is_ok() {
+            let _ = crate::native_host::ensure_manifest(&shared_dir, &host_bin);
+        }
     }
     let wayland_active = is_wayland_session();
 

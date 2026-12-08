@@ -7,7 +7,7 @@ FLAGS_CONF  = $(HOME)/.config/helium-browser-flags.conf
 
 TARGET      = target/release/gemini-lite
 SOURCES     = Cargo.toml $(wildcard src/*.rs)
-EXT_FILES   = manifest.json rules.json perf.js clean.css clean-core.js clean-dom.js clean.js
+EXT_FILES   = manifest.json rules.json perf.js clean.css clean-core.js clean-dom.js clean.js background.js links.js
 
 .PHONY: all test e2e check logs install uninstall clean
 
@@ -41,6 +41,7 @@ install: $(TARGET)
 	done
 	install -Dm644 assets/gemini-lite.svg $(ICONDIR)/gemini-lite.svg
 	install -Dm644 assets/gemini-lite.desktop $(APPDIR)/gemini-lite.desktop
+	"$(BINDIR)/gemini-lite" --install-native-host
 	@mkdir -p "$(HOME)/.config"
 	@if ! grep -Eq -- "^--load-extension=([^,]*,)*$(EXTDIR)(,|$$)" "$(FLAGS_CONF)" 2>/dev/null; then \
 		printf '%s\n%s\n' "# GeminiLite Clean UI extension (auto-loaded by helium-wrapper)" "--load-extension=$(EXTDIR)" >> "$(FLAGS_CONF)"; \
@@ -64,6 +65,7 @@ install: $(TARGET)
 uninstall:
 	rm -f $(BINDIR)/gemini-lite $(ICONDIR)/gemini-lite.svg $(APPDIR)/gemini-lite.desktop
 	rm -rf $(PREFIX)/share/gemini-lite
+	rm -f "$(HOME)/.config/net.imput.helium/NativeMessagingHosts/com.geminilite.opener.json"
 	@if [ -f "$(FLAGS_CONF)" ]; then \
 		sed -i \
 			-e '\|^# GeminiLite Clean UI|d' \

@@ -11,8 +11,8 @@ Lightweight zero-dependency Rust launcher (`gemini-lite`) + Helium browser Clean
 - Install locally: `bg-build make install`
 
 ## Architecture
-- `src/` (Rust 2024, `opt-level = "z"`, LTO, zero crate deps, all < 770 lines): `main.rs`, `diag.rs`, `helium.rs`, `prefs.rs`, `dbus.rs`, `kwin.rs`.
-- `extension/`: `manifest.json`, `rules.json`, `perf.js`, `clean.css`, `clean-core.js`, `clean-dom.js`, `clean.js` (loaded in order by `manifest.json` and kept synced with `Makefile` `EXT_FILES`).
+- `src/` (Rust 2024, `opt-level = "z"`, LTO, zero crate deps, all < 770 lines): `main.rs`, `diag.rs`, `helium.rs`, `native_host.rs`, `prefs.rs`, `dbus.rs`, `kwin.rs`.
+- `extension/`: `manifest.json`, `rules.json`, `perf.js`, `clean.css`, `clean-core.js`, `clean-dom.js`, `clean.js`, `links.js`, `background.js` (kept synced with `Makefile` `EXT_FILES`).
 - `tests/`: `extension.test.js` (zero-dep Node.js MV3/CSS/JS verification suite, 12 suites).
 - `assets/`: `gemini-lite.desktop`, `gemini-lite.svg`.
 - `target/`: Cargo build output — never scan or edit.

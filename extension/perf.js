@@ -605,4 +605,38 @@
       });
     }
   }
+
+  // Route external window.open() calls to the OS default browser via links.js -> background.js.
+  if (typeof window.open === "function") {
+    const AUTH_HOSTS = new Set([
+      "accounts.google.com",
+      "accounts.youtube.com",
+      "consent.google.com",
+      "ogs.google.com",
+      "gds.google.com"
+    ]);
+    const isExternalParsedUrl = (u) => {
+      if (!u || (u.protocol !== "http:" && u.protocol !== "https:")) return false;
+      const h = u.hostname.toLowerCase();
+      if (h === "gemini.google.com" || h.endsWith(".gemini.google.com")) return false;
+      return !AUTH_HOSTS.has(h);
+    };
+    const origWindowOpen = window.open;
+    window.open = function (url) {
+      let raw = "";
+      if (typeof url === "string") raw = url.trim();
+      else if (url && typeof url === "object" && typeof url.href === "string") raw = url.href;
+      if (raw) {
+        try {
+          const resolved = new URL(raw, location.href);
+          const active = !navigator || !navigator.userActivation || navigator.userActivation.isActive;
+          if (active && isExternalParsedUrl(resolved)) {
+            window.postMessage({ __glOpenExternal: 1, url: resolved.href }, location.origin);
+            return null;
+          }
+        } catch (_) {}
+      }
+      return origWindowOpen.apply(this, arguments);
+    };
+  }
 })();

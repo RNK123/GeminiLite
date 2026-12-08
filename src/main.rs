@@ -2,6 +2,7 @@ mod dbus;
 mod diag;
 mod helium;
 mod kwin;
+mod native_host;
 mod prefs;
 
 use std::env;
@@ -17,6 +18,8 @@ enum CliAction {
     Version,
     ExtensionPath,
     Logs,
+    NativeHost,
+    InstallNativeHost,
     Close,
     Toggle { isolated: bool },
     Launch { isolated: bool },
@@ -78,6 +81,9 @@ fn parse_args<I: IntoIterator<Item = String>>(args: I) -> Result<CliAction, Stri
             "-v" | "--version" => return Ok(CliAction::Version),
             "--extension-path" => return Ok(CliAction::ExtensionPath),
             "--logs" => return Ok(CliAction::Logs),
+            "--native-host" => return Ok(CliAction::NativeHost),
+            "--install-native-host" => return Ok(CliAction::InstallNativeHost),
+            arg if arg == native_host::ALLOWED_ORIGIN => return Ok(CliAction::NativeHost),
             "--close" | "--quit" => close = true,
             "--new-chat" => new_chat = true,
             "--toggle" => toggle = true,
@@ -123,6 +129,12 @@ fn main() {
                 }
             }
         }
+        Ok(CliAction::NativeHost) => {
+            std::process::exit(native_host::run_native_host(&data_dir()));
+        }
+        Ok(CliAction::InstallNativeHost) => {
+            native_host::install_manifests(&profile_path());
+        }
         Ok(CliAction::Close) => {
             let _ = kwin::run_action(Action::Close);
         }
@@ -162,6 +174,15 @@ mod tests {
         assert_eq!(parse(&["--version"]), Ok(CliAction::Version));
         assert_eq!(parse(&["--extension-path"]), Ok(CliAction::ExtensionPath));
         assert_eq!(parse(&["--logs"]), Ok(CliAction::Logs));
+        assert_eq!(parse(&["--native-host"]), Ok(CliAction::NativeHost));
+        assert_eq!(
+            parse(&["--install-native-host"]),
+            Ok(CliAction::InstallNativeHost)
+        );
+        assert_eq!(
+            parse(&[native_host::ALLOWED_ORIGIN]),
+            Ok(CliAction::NativeHost)
+        );
         assert_eq!(parse(&["--close"]), Ok(CliAction::Close));
         assert_eq!(parse(&["--quit"]), Ok(CliAction::Close));
         assert_eq!(

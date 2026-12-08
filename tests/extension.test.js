@@ -2,6 +2,7 @@
 "use strict";
 
 const assert = require("assert");
+const crypto = require("crypto");
 const fs = require("fs");
 const path = require("path");
 const vm = require("vm");
@@ -23,11 +24,22 @@ console.log("Running GeminiLite extension test suite...");
 // ============================================================================
 // 1. manifest.json & rules.json integrity
 // ============================================================================
-test("manifest.json: valid MV3, zero service worker, expected content scripts", () => {
+test("manifest.json: valid MV3, deterministic key, background worker, expected content scripts", () => {
   const m = JSON.parse(readExt("manifest.json"));
   assert.strictEqual(m.manifest_version, 3);
-  assert.strictEqual(m.background, undefined, "must have zero service worker");
-  assert.deepStrictEqual(m.permissions, ["declarativeNetRequest"]);
+  assert.strictEqual(typeof m.key, "string", "must define static SPKI key");
+  const der = Buffer.from(m.key, "base64");
+  const hash = crypto.createHash("sha256").update(der).digest();
+  const computedId = [...hash.subarray(0, 16)]
+    .map((b) => String.fromCharCode(97 + (b >> 4)) + String.fromCharCode(97 + (b & 15)))
+    .join("");
+  const nativeHostRs = readRoot("src/native_host.rs");
+  const idMatch = /pub const EXTENSION_ID:\s*&str\s*=\s*"([a-p]{32})"/.exec(nativeHostRs);
+  assert(idMatch, "src/native_host.rs must define EXTENSION_ID");
+  assert.strictEqual(computedId, idMatch[1], "manifest key must match EXTENSION_ID in src/native_host.rs");
+
+  assert.deepStrictEqual(m.background, { service_worker: "background.js" });
+  assert.deepStrictEqual(m.permissions, ["declarativeNetRequest", "nativeMessaging", "tabs"]);
   assert.strictEqual(m.declarative_net_request.rule_resources.length, 1);
   assert.strictEqual(m.declarative_net_request.rule_resources[0].path, "rules.json");
   assert.strictEqual(m.content_scripts.length, 2);
@@ -35,7 +47,7 @@ test("manifest.json: valid MV3, zero service worker, expected content scripts", 
   assert.strictEqual(m.content_scripts[0].world, "MAIN");
   assert.strictEqual(m.content_scripts[0].run_at, "document_start");
   assert.deepStrictEqual(m.content_scripts[1].css, ["clean.css"]);
-  assert.deepStrictEqual(m.content_scripts[1].js, ["clean-core.js", "clean-dom.js", "clean.js"]);
+  assert.deepStrictEqual(m.content_scripts[1].js, ["clean-core.js", "clean-dom.js", "clean.js", "links.js"]);
   assert.strictEqual(m.content_scripts[1].run_at, "document_start");
 });
 
@@ -49,6 +61,7 @@ test("manifest.json & Makefile EXT_FILES: 100% synced with extension/ directory"
 
   // Every file referenced in manifest.json must exist on disk and be listed in Makefile EXT_FILES
   const manifestReferenced = new Set(["manifest.json"]);
+  if (m.background && m.background.service_worker) manifestReferenced.add(m.background.service_worker);
   for (const res of m.declarative_net_request.rule_resources) manifestReferenced.add(res.path);
   for (const cs of m.content_scripts) {
     for (const f of cs.js || []) manifestReferenced.add(f);
@@ -1028,6 +1041,225 @@ test("clean.js: disclaimer guards, skip subtrees, sidebar transition deferral & 
   assert(!rawHtml.classList.contains("gl-raw-ui"));
   assert.strictEqual(rawEnv.storage.get("gl_raw_ui"), "0");
   assert(isHidden(rawGems), "Toggling out of raw UI must immediately run fullPass()");
+});
+
+// ============================================================================
+// 13. links.js: external link & postMessage interception
+// ============================================================================
+test("links.js: routes external links & postMessage while preserving internal/auth/download", () => {
+  const docListeners = {};
+  const winListeners = {};
+  const sent = [];
+
+  const win = {
+    location: { hostname: "gemini.google.com", origin: "https://gemini.google.com", href: "https://gemini.google.com/app" },
+    addEventListener: (t, fn) => {
+      (winListeners[t] = winListeners[t] || []).push(fn);
+    }
+  };
+  const doc = {
+    addEventListener: (t, fn) => {
+      (docListeners[t] = docListeners[t] || []).push(fn);
+    }
+  };
+
+  vm.runInNewContext(readExt("links.js"), {
+    window: win,
+    document: doc,
+    location: win.location,
+    URL,
+    chrome: {
+      runtime: {
+        sendMessage: (msg) => {
+          sent.push(msg);
+          return Promise.resolve({ ok: true });
+        }
+      }
+    }
+  });
+
+  const makeAnchor = (href, attrs = {}) => ({
+    nodeType: 1,
+    tagName: "A",
+    getAttribute: (k) => (k === "href" ? href : attrs[k] ?? null),
+    hasAttribute: (k) => Object.prototype.hasOwnProperty.call(attrs, k)
+  });
+
+  const fire = (type, button, anchor, extra = {}) => {
+    let prevented = false;
+    let stopped = false;
+    docListeners[type][0]({
+      type,
+      button,
+      defaultPrevented: false,
+      altKey: false,
+      composedPath: () => [{ nodeType: 1, tagName: "SPAN" }, anchor],
+      target: anchor,
+      preventDefault: () => { prevented = true; },
+      stopPropagation: () => { stopped = true; },
+      stopImmediatePropagation: () => { stopped = true; },
+      ...extra
+    });
+    return { prevented, stopped };
+  };
+
+  // External left & middle clicks
+  const ext1 = fire("click", 0, makeAnchor("https://github.com/openai"));
+  assert(ext1.prevented && ext1.stopped);
+  const ext2 = fire("auxclick", 1, makeAnchor("https://www.google.com/search?q=test"));
+  assert(ext2.prevented && ext2.stopped);
+  assert.deepStrictEqual(sent.map((m) => m.url), [
+    "https://github.com/openai",
+    "https://www.google.com/search?q=test"
+  ]);
+
+  // Internal Gemini, auth, download, Alt+click, right-click, fragment, javascript: must NOT be intercepted
+  for (const [type, btn, anchor, extra] of [
+    ["click", 0, makeAnchor("/app/12345")],
+    ["click", 0, makeAnchor("https://accounts.google.com/ServiceLogin")],
+    ["click", 0, makeAnchor("https://example.com/file.pdf", { download: "" })],
+    ["click", 0, makeAnchor("https://example.com/alt"), { altKey: true }],
+    ["click", 2, makeAnchor("https://example.com/right")],
+    ["click", 0, makeAnchor("#section")],
+    ["click", 0, makeAnchor("javascript:void(0)")]
+  ]) {
+    const res = fire(type, btn, anchor, extra);
+    assert(!res.prevented, `must not intercept ${anchor.getAttribute("href")}`);
+  }
+  assert.strictEqual(sent.length, 2);
+
+  // postMessage bridge: valid vs spoofed/internal
+  winListeners.message[0]({
+    source: win,
+    origin: "https://gemini.google.com",
+    data: { __glOpenExternal: 1, url: "https://docs.python.org/3/" }
+  });
+  winListeners.message[0]({
+    source: {},
+    origin: "https://gemini.google.com",
+    data: { __glOpenExternal: 1, url: "https://evil.example/" }
+  });
+  winListeners.message[0]({
+    source: win,
+    origin: "https://gemini.google.com",
+    data: { __glOpenExternal: 1, url: "https://accounts.google.com/Logout" }
+  });
+  assert.strictEqual(sent.length, 3);
+  assert.strictEqual(sent[2].url, "https://docs.python.org/3/");
+});
+
+// ============================================================================
+// 14. perf.js: window.open external routing
+// ============================================================================
+test("perf.js: window.open routes active external calls via postMessage", () => {
+  const posted = [];
+  const origCalls = [];
+  const win = {
+    location: { hostname: "gemini.google.com", origin: "https://gemini.google.com", href: "https://gemini.google.com/app" },
+    navigator: { userActivation: { isActive: true } },
+    postMessage: (msg, origin) => posted.push({ msg, origin }),
+    open: function (url, target) {
+      origCalls.push({ url, target });
+      return { mockWindow: true };
+    }
+  };
+  win.window = win;
+
+  vm.runInNewContext(readExt("perf.js"), {
+    window: win,
+    location: win.location,
+    navigator: win.navigator,
+    URL,
+    localStorage: { getItem: () => null },
+    document: { documentElement: { classList: { add: () => {}, contains: () => false } } }
+  });
+
+  // External with active userActivation -> postMessage + null
+  const r1 = win.open("https://example.org/docs", "_blank");
+  assert.strictEqual(r1, null);
+  assert.strictEqual(posted.length, 1);
+  assert.strictEqual(posted[0].origin, "https://gemini.google.com");
+  assert.strictEqual(posted[0].msg.__glOpenExternal, 1);
+  assert.strictEqual(posted[0].msg.url, "https://example.org/docs");
+  assert.strictEqual(origCalls.length, 0);
+
+  // Internal, blank, and inactive userActivation -> fall through to origWindowOpen
+  assert.deepStrictEqual(win.open("https://accounts.google.com/o/oauth2", "_blank"), { mockWindow: true });
+  assert.deepStrictEqual(win.open("", "_blank"), { mockWindow: true });
+  win.navigator.userActivation.isActive = false;
+  assert.deepStrictEqual(win.open("https://example.org/blocked", "_blank"), { mockWindow: true });
+  assert.strictEqual(origCalls.length, 3);
+  assert.strictEqual(posted.length, 1);
+});
+
+// ============================================================================
+// 15. background.js: native messaging, dedup & Gemini child-tab fallback
+// ============================================================================
+test("background.js: routes messages & Gemini child tabs to native host with dedup", () => {
+  const listeners = { onMessage: [], onCreated: [], onUpdated: [], onRemoved: [] };
+  const nativeCalls = [];
+  const removedTabs = [];
+  const tabsById = new Map([[10, { id: 10, url: "https://gemini.google.com/app" }], [20, { id: 20, url: "https://example.com/" }]]);
+
+  vm.runInNewContext(readExt("background.js"), {
+    URL,
+    Date,
+    chrome: {
+      runtime: {
+        lastError: null,
+        sendNativeMessage: (host, payload) => {
+          nativeCalls.push({ host, payload });
+          return Promise.resolve({ ok: true });
+        },
+        onMessage: { addListener: (fn) => listeners.onMessage.push(fn) }
+      },
+      tabs: {
+        get: (id, cb) => cb(tabsById.get(id)),
+        remove: (id) => {
+          removedTabs.push(id);
+          return Promise.resolve();
+        },
+        onCreated: { addListener: (fn) => listeners.onCreated.push(fn) },
+        onUpdated: { addListener: (fn) => listeners.onUpdated.push(fn) },
+        onRemoved: { addListener: (fn) => listeners.onRemoved.push(fn) }
+      }
+    }
+  });
+
+  // 1. onMessage from Gemini tab -> native host + dedup
+  const replies = [];
+  listeners.onMessage[0](
+    { type: "openExternal", url: "https://rust-lang.org/" },
+    { tab: { url: "https://gemini.google.com/app" } },
+    (r) => replies.push(r)
+  );
+  listeners.onMessage[0](
+    { type: "openExternal", url: "https://rust-lang.org/" },
+    { tab: { url: "https://gemini.google.com/app" } },
+    (r) => replies.push(r)
+  );
+  // Non-Gemini sender rejected
+  listeners.onMessage[0](
+    { type: "openExternal", url: "https://evil.test/" },
+    { tab: { url: "https://example.com/" } },
+    (r) => replies.push(r)
+  );
+  assert.deepStrictEqual(replies.map((r) => r.ok), [true, true, false]);
+  assert.strictEqual(nativeCalls.length, 1);
+  assert.strictEqual(nativeCalls[0].host, "com.geminilite.opener");
+  assert.strictEqual(nativeCalls[0].payload.url, "https://rust-lang.org/");
+
+  // 2. Child tab opened from Gemini with about:blank -> updated to external URL
+  listeners.onCreated[0]({ id: 101, openerTabId: 10, url: "about:blank" });
+  listeners.onUpdated[0](101, { url: "https://developer.mozilla.org/" }, { id: 101 });
+  assert.strictEqual(nativeCalls.length, 2);
+  assert.strictEqual(nativeCalls[1].payload.url, "https://developer.mozilla.org/");
+  assert.deepStrictEqual(removedTabs, [101]);
+
+  // 3. Child tab opened from non-Gemini tab must be ignored
+  listeners.onCreated[0]({ id: 102, openerTabId: 20, pendingUrl: "https://another.example/" });
+  assert.strictEqual(nativeCalls.length, 2);
+  assert.deepStrictEqual(removedTabs, [101]);
 });
 
 console.log(`All ${passed} extension tests passed.`);
