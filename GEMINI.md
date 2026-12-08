@@ -9,13 +9,13 @@ Lightweight zero-dependency Rust launcher (`gemini-lite`) + Helium browser Clean
 - Install locally: `bg-build make install`
 
 ## Architecture
-- `src/` (Rust 2024, `opt-level = "z"`, LTO, zero crate deps): `main.rs`, `helium.rs`, `prefs.rs`, `dbus.rs`, `kwin.rs`.
-- `extension/`: `manifest.json`, `rules.json`, `perf.js`, `clean.css`, `clean.js`.
-- `tests/`: `extension.test.js` (zero-dep Node.js MV3/CSS/JS verification suite).
+- `src/` (Rust 2024, `opt-level = "z"`, LTO, zero crate deps, all < 770 lines): `main.rs`, `helium.rs`, `prefs.rs`, `dbus.rs`, `kwin.rs`.
+- `extension/`: `manifest.json`, `rules.json`, `perf.js`, `clean.css`, `clean-core.js`, `clean-dom.js`, `clean.js` (loaded in order by `manifest.json` and kept synced with `Makefile` `EXT_FILES`).
+- `tests/`: `extension.test.js` (zero-dep Node.js MV3/CSS/JS verification suite, 12 suites).
 - `assets/`: `gemini-lite.desktop`, `gemini-lite.svg`.
 - `target/`: Cargo build output — never scan or edit.
 
 ## Invariants
 - Keep `Cargo.toml` dependency-free unless explicitly approved.
-- `extension/clean.js` and `extension/perf.js` are loaded directly by `manifest.json` (no JS bundler); keep helper functions concise and modular within them.
+- Keep `extension/manifest.json` content scripts and `Makefile` `EXT_FILES` strictly in sync (verified by `tests/extension.test.js`).
 - Verify `cargo test`, `node tests/extension.test.js`, and `cargo clippy --all-targets -- -D warnings` after changes.
