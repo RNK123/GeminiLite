@@ -74,6 +74,8 @@ async function main() {
     return;
   }
   const userDataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'geminilite-e2e-'));
+  const tmpExtDir = fs.mkdtempSync(path.join(os.tmpdir(), 'geminilite-ext-'));
+  fs.cpSync(EXT_DIR, tmpExtDir, { recursive: true });
   let proc = null;
   let cdp = null;
   try {
@@ -87,8 +89,8 @@ async function main() {
       '--disable-gpu',
       '--remote-debugging-port=0',
       `--user-data-dir=${userDataDir}`,
-      `--disable-extensions-except=${EXT_DIR}`,
-      `--load-extension=${EXT_DIR}`,
+      `--disable-extensions-except=${tmpExtDir}`,
+      `--load-extension=${tmpExtDir}`,
       'about:blank',
     ];
     proc = spawn(bin, args, { stdio: ['ignore', 'ignore', 'pipe'] });
@@ -141,6 +143,7 @@ async function main() {
       await new Promise((r) => proc.once('exit', r));
     }
     fs.rmSync(userDataDir, { recursive: true, force: true });
+    fs.rmSync(tmpExtDir, { recursive: true, force: true });
   }
 }
 
