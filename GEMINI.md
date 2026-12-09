@@ -6,6 +6,7 @@ Lightweight zero-dependency Rust launcher (`gemini-lite`) + Helium browser Clean
 - Release build: `bg-build cargo build --release` (or `bg-build make`)
 - Tests: `bg-build make test` (`cargo test` + `node tests/extension.test.js`)
 - E2E browser log check: `bg-build make e2e` (`tests/e2e-chromium-logs.mjs`)
+- Teamwork benchmark: `bench-run node scripts/bench-teamwork.mjs` (or `bench-run make bench`)
 - Lint: `bg-build make check` (`cargo clippy --all-targets -- -D warnings` + extension JS/JSON syntax)
 - Diagnostics: `gemini-lite --logs` (or `make logs` → `~/.local/share/gemini-lite/diagnostics.log`)
 - Install locally: `bg-build make install`

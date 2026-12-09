@@ -9,7 +9,7 @@ TARGET      = target/release/gemini-lite
 SOURCES     = Cargo.toml $(wildcard src/*.rs)
 EXT_FILES   = manifest.json rules.json perf.js clean.css clean.js background.js links.js
 
-.PHONY: all test e2e check logs install uninstall clean
+.PHONY: all test e2e bench check logs install uninstall clean
 
 all: $(TARGET)
 
@@ -22,6 +22,9 @@ test:
 
 e2e:
 	@command -v node >/dev/null 2>&1 && node tests/e2e-chromium-logs.mjs || true
+
+bench:
+	@command -v node >/dev/null 2>&1 && node scripts/bench-teamwork.mjs || true
 
 logs:
 	@test -f "$(HOME)/.local/share/gemini-lite/diagnostics.log" && tail -n 50 "$(HOME)/.local/share/gemini-lite/diagnostics.log" || echo "Aucun log de diagnostic."
