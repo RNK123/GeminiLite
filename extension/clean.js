@@ -719,6 +719,7 @@
   const ZONE_OTHER = 0, ZONE_SKIP = 1, ZONE_OVERLAY = 2, ZONE_NAV = 3, ZONE_HEADER = 4, ZONE_DISCLAIMER = 5;
 
   let domDirty = false;
+  let ssrPlaceholderDone = false;
 
   const navBatch = [], headerBatch = [], walkPath = [];
   const zoneCache = new Map(), matchedCache = new Map();
@@ -748,7 +749,7 @@
   }
 
   function syncSsrPlaceholder(root) {
-    if (!root || root.nodeType !== 1) return;
+    if (ssrPlaceholderDone || !root || root.nodeType !== 1) return;
     if (root.tagName === "TEXTAREA") {
       if (root.getAttribute("placeholder") === "Demandez à Gemini") {
         root.setAttribute("placeholder", "Demander à Gemini");
@@ -865,8 +866,9 @@
       const n = added[j];
       if (n.nodeType === 1) {
         if (isHidden(n) || isSkipNode(n) || isRippleOrDecor(n)) continue;
-        if (n.tagName === "TEXTAREA" || hasClass(n, "initial-input-area") || hasClass(n, "initial-input-area-container")) {
-          syncSsrPlaceholder(n);
+        if (!ssrPlaceholderDone) {
+          if (n.tagName === "INPUT-AREA-V2") ssrPlaceholderDone = true;
+          else if (n.tagName === "TEXTAREA" || n.childElementCount > 0) syncSsrPlaceholder(n);
         }
         if (n.childElementCount === 0) {
           if (isNavItem(n) || isLocationNode(n)) pushUnique(navBatch, n);
@@ -887,8 +889,9 @@
       const n = added[j];
       if (n.nodeType === 1) {
         if (isHidden(n) || isSkipNode(n) || isRippleOrDecor(n)) continue;
-        if (n.tagName === "TEXTAREA" || hasClass(n, "initial-input-area") || hasClass(n, "initial-input-area-container")) {
-          syncSsrPlaceholder(n);
+        if (!ssrPlaceholderDone) {
+          if (n.tagName === "INPUT-AREA-V2") ssrPlaceholderDone = true;
+          else if (n.tagName === "TEXTAREA" || n.childElementCount > 0) syncSsrPlaceholder(n);
         }
         if (hasClass(n, "cdk-overlay-container")) {
           state.cachedOverlay = n; observeTextRoot(n); mutFlags.overlay = true; continue;

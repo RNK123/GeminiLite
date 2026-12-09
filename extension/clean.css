@@ -234,6 +234,13 @@ html:not(.gl-raw-ui) {
   & .lm-glow, & .background-glow, & .animated-background,
   & input-gradient.input-gradient-overlay::after,
   & .input-gradient.input-gradient-overlay::after,
+  & input-container.input-gradient-overlay::before,
+  & input-container.input-gradient-overlay::after,
+  & .initial-input-area::before,
+  & .initial-input-area::after,
+  & .initial-input-area-container::before,
+  & .initial-input-area-container::after,
+  & body:has(input-area-v2) .initial-input-area,
   & .tarot-spread-container::before {
     display: none !important;
     animation: none !important;
@@ -340,6 +347,13 @@ html:not(.gl-raw-ui) {
   & input-area-v2 {
     box-shadow: none !important;
     border: 1px solid var(--gem-sys-color--outline-variant, rgba(128, 128, 128, 0.22)) !important;
+  }
+
+  & .initial-input-area-container {
+    background-image: none !important;
+    filter: none !important;
+    backdrop-filter: none !important;
+    -webkit-backdrop-filter: none !important;
   }
 
   /* 4. 180 Hz reactivity: layout-thrashing transitions, ripples, delays & shimmers */

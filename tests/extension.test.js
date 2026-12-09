@@ -202,6 +202,7 @@ test("clean.css: balanced braces, strictly gl-raw-ui scoped, Dark/Light tokens &
   assert(css.includes("button.back-to-bottom-fab"), "clean.css must scope back-to-bottom-fab border to button, not host wrapper");
   assert(!/&\s+\.back-to-bottom-fab\b/.test(css), "bare .back-to-bottom-fab draws a square border on the opaque host wrapper");
   assert(css.includes(".initial-input-area-container"), "clean.css must flatten SSR .initial-input-area-container to match input-area-v2");
+  assert(css.includes("body:has(input-area-v2) .initial-input-area"), "clean.css must hide SSR .initial-input-area as soon as input-area-v2 mounts");
 });
 
 // ============================================================================
