@@ -2,9 +2,12 @@ use std::borrow::Cow;
 use std::fs;
 use std::path::Path;
 
-const UBLOCK_EXT_ID: &str = "blockjmkbacgjkknlgpkjjiijinjdanf";
-const UBLOCK_DISABLED_OBJ: &str = r#"{"state":0,"disable_reasons":[1],"preferences":{}}"#;
-const INITIAL_PREFERENCES: &[u8] = br#"{"extensions":{"settings":{"blockjmkbacgjkknlgpkjjiijinjdanf":{"state":0,"disable_reasons":[1],"preferences":{}}}}}"#;
+const DISABLED_EXT_IDS: [&str; 2] = [
+    "blockjmkbacgjkknlgpkjjiijinjdanf", // built-in uBlock Origin (replaced by GeminiLite DNR + perf.js)
+    "jfnekidfgkhnfagaabpddmioknbjglgp", // built-in extstore_fixups (unused in Gemini --app mode)
+];
+const DISABLED_EXT_OBJ: &str = r#"{"state":0,"disable_reasons":[1],"preferences":{}}"#;
+const INITIAL_PREFERENCES: &[u8] = br#"{"extensions":{"settings":{"blockjmkbacgjkknlgpkjjiijinjdanf":{"state":0,"disable_reasons":[1],"preferences":{}},"jfnekidfgkhnfagaabpddmioknbjglgp":{"state":0,"disable_reasons":[1],"preferences":{}}}}}"#;
 
 /// Prepares an isolated GeminiLite profile before launching Helium:
 /// - Skips all mutations if `SingletonLock` exists (profile currently in use).
@@ -57,12 +60,17 @@ enum ObjState {
     Found(ObjSpan),
 }
 
+#[derive(Default, Clone, Copy)]
+struct ExtScan {
+    obj: ObjState,
+    fields: [Option<(usize, usize)>; 3],
+}
+
 struct Scan {
     root: ObjSpan,
     extensions: ObjState,
     settings: ObjState,
-    ublock: ObjState,
-    ub_fields: [Option<(usize, usize)>; 3],
+    disabled: [ExtScan; 2],
 }
 
 struct Edit {
@@ -85,64 +93,75 @@ fn patch_preferences_bytes(bytes: &[u8]) -> PatchOutcome {
         return PatchOutcome::Untouched;
     };
 
-    if is_ublock_clean(bytes, scan.ublock, &scan.ub_fields) {
+    if scan
+        .disabled
+        .iter()
+        .all(|ext| is_ext_clean(bytes, ext.obj, &ext.fields))
+    {
         return PatchOutcome::AlreadyClean;
     }
 
     if matches!(scan.extensions, ObjState::Invalid)
         || matches!(scan.settings, ObjState::Invalid)
-        || matches!(scan.ublock, ObjState::Invalid)
+        || scan
+            .disabled
+            .iter()
+            .any(|ext| matches!(ext.obj, ObjState::Invalid))
     {
         return PatchOutcome::Untouched;
     }
 
-    let mut edits: Vec<Edit> = Vec::with_capacity(4);
+    let mut edits: Vec<Edit> = Vec::with_capacity(6);
+    let mut missing_entries = Vec::with_capacity(DISABLED_EXT_IDS.len());
 
-    if let ObjState::Found(ub) = scan.ublock {
-        let mut ub_inserts = String::new();
-        for ((key, val), existing) in [("state", "0"), ("disable_reasons", "[1]"), ("preferences", "{}")]
-            .into_iter()
-            .zip(scan.ub_fields)
-        {
-            if let Some((vs, ve)) = existing {
-                if trim_ascii(&bytes[vs..ve]) != val.as_bytes() {
-                    edits.push(Edit {
-                        start: vs,
-                        end: ve,
-                        replacement: Cow::Borrowed(val),
-                    });
+    for (id, ext) in DISABLED_EXT_IDS.iter().zip(scan.disabled.iter()) {
+        if let ObjState::Found(obj) = ext.obj {
+            let mut inserts = String::new();
+            for ((key, val), existing) in [("state", "0"), ("disable_reasons", "[1]"), ("preferences", "{}")]
+                .into_iter()
+                .zip(ext.fields)
+            {
+                if let Some((vs, ve)) = existing {
+                    if trim_ascii(&bytes[vs..ve]) != val.as_bytes() {
+                        edits.push(Edit {
+                            start: vs,
+                            end: ve,
+                            replacement: Cow::Borrowed(val),
+                        });
+                    }
+                } else {
+                    if !obj.empty || !inserts.is_empty() {
+                        inserts.push(',');
+                    }
+                    inserts.push('"');
+                    inserts.push_str(key);
+                    inserts.push_str("\":");
+                    inserts.push_str(val);
                 }
-            } else {
-                if !ub.empty || !ub_inserts.is_empty() {
-                    ub_inserts.push(',');
-                }
-                ub_inserts.push('"');
-                ub_inserts.push_str(key);
-                ub_inserts.push_str("\":");
-                ub_inserts.push_str(val);
             }
+            if !inserts.is_empty() {
+                edits.push(insert_into(obj, inserts));
+            }
+        } else {
+            missing_entries.push(format!(r#""{id}":{DISABLED_EXT_OBJ}"#));
         }
-        if !ub_inserts.is_empty() {
-            edits.push(insert_into(ub, ub_inserts));
+    }
+
+    if !missing_entries.is_empty() {
+        let joined = missing_entries.join(",");
+        if let ObjState::Found(settings) = scan.settings {
+            let prefix = if settings.empty { "" } else { "," };
+            edits.push(insert_into(settings, format!("{prefix}{joined}")));
+        } else if let ObjState::Found(ext) = scan.extensions {
+            let prefix = if ext.empty { "" } else { "," };
+            edits.push(insert_into(ext, format!(r#"{prefix}"settings":{{{joined}}}"#)));
+        } else {
+            let prefix = if scan.root.empty { "" } else { "," };
+            edits.push(insert_into(
+                scan.root,
+                format!(r#"{prefix}"extensions":{{"settings":{{{joined}}}}}"#),
+            ));
         }
-    } else if let ObjState::Found(settings) = scan.settings {
-        let prefix = if settings.empty { "" } else { "," };
-        edits.push(insert_into(
-            settings,
-            format!(r#"{prefix}"{UBLOCK_EXT_ID}":{UBLOCK_DISABLED_OBJ}"#),
-        ));
-    } else if let ObjState::Found(ext) = scan.extensions {
-        let prefix = if ext.empty { "" } else { "," };
-        edits.push(insert_into(
-            ext,
-            format!(r#"{prefix}"settings":{{"{UBLOCK_EXT_ID}":{UBLOCK_DISABLED_OBJ}}}"#),
-        ));
-    } else {
-        let prefix = if scan.root.empty { "" } else { "," };
-        edits.push(insert_into(
-            scan.root,
-            format!(r#"{prefix}"extensions":{{"settings":{{"{UBLOCK_EXT_ID}":{UBLOCK_DISABLED_OBJ}}}}}"#),
-        ));
     }
 
     edits.sort_unstable_by_key(|e| e.start);
@@ -167,8 +186,8 @@ fn patch_preferences_bytes(bytes: &[u8]) -> PatchOutcome {
     PatchOutcome::Patched(out)
 }
 
-fn is_ublock_clean(bytes: &[u8], ub: ObjState, fields: &[Option<(usize, usize)>; 3]) -> bool {
-    if !matches!(ub, ObjState::Found(_)) {
+fn is_ext_clean(bytes: &[u8], obj: ObjState, fields: &[Option<(usize, usize)>; 3]) -> bool {
+    if !matches!(obj, ObjState::Found(_)) {
         return false;
     }
     if let Some((s, e)) = fields[0]
@@ -394,21 +413,21 @@ fn scan_root(bytes: &[u8]) -> Option<Scan> {
     }
     let mut extensions = ObjState::Missing;
     let mut settings = ObjState::Missing;
-    let mut ublock = ObjState::Missing;
-    let mut ub_fields = [None; 3];
+    let mut disabled = [ExtScan::default(); 2];
 
     let root = scan_object(bytes, start, 0, |key, vs, d| {
         if key == b"extensions" {
             scan_child_obj(bytes, vs, d, &mut extensions, |k, vs, d| {
                 if k == b"settings" {
                     scan_child_obj(bytes, vs, d, &mut settings, |k, vs, d| {
-                        if k == UBLOCK_EXT_ID.as_bytes() {
-                            scan_child_obj(bytes, vs, d, &mut ublock, |k, vs, d| {
+                        if let Some(idx) = DISABLED_EXT_IDS.iter().position(|id| k == id.as_bytes()) {
+                            let ext = &mut disabled[idx];
+                            scan_child_obj(bytes, vs, d, &mut ext.obj, |k, vs, d| {
                                 let ve = parse_value(bytes, vs, d)?;
                                 match k {
-                                    b"state" => ub_fields[0] = Some((vs, ve)),
-                                    b"disable_reasons" => ub_fields[1] = Some((vs, ve)),
-                                    b"preferences" => ub_fields[2] = Some((vs, ve)),
+                                    b"state" => ext.fields[0] = Some((vs, ve)),
+                                    b"disable_reasons" => ext.fields[1] = Some((vs, ve)),
+                                    b"preferences" => ext.fields[2] = Some((vs, ve)),
                                     _ => {}
                                 }
                                 Some(ve)
@@ -432,8 +451,7 @@ fn scan_root(bytes: &[u8]) -> Option<Scan> {
         root,
         extensions,
         settings,
-        ublock,
-        ub_fields,
+        disabled,
     })
 }
 
@@ -507,11 +525,11 @@ mod tests {
     #[test]
     fn test_patch_handles_omitted_state_vs_state_one() {
         // Chromium 158 omits "state" when keeping "disable_reasons": [1]: must be AlreadyClean.
-        let omitted_state = r#"{"extensions":{"settings":{"blockjmkbacgjkknlgpkjjiijinjdanf":{"disable_reasons":[1],"preferences":{}}}}}"#;
+        let omitted_state = r#"{"extensions":{"settings":{"blockjmkbacgjkknlgpkjjiijinjdanf":{"disable_reasons":[1],"preferences":{}},"jfnekidfgkhnfagaabpddmioknbjglgp":{"disable_reasons":[1],"preferences":{}}}}}"#;
         assert_eq!(patch_str(omitted_state), PatchOutcome::AlreadyClean);
 
         // If "state": 1 is explicitly present alongside disable_reasons: [1], must patch to state: 0.
-        let state_one = r#"{"extensions":{"settings":{"blockjmkbacgjkknlgpkjjiijinjdanf":{"state":1,"disable_reasons":[1],"preferences":{}}}}}"#;
+        let state_one = r#"{"extensions":{"settings":{"blockjmkbacgjkknlgpkjjiijinjdanf":{"state":1,"disable_reasons":[1],"preferences":{}},"jfnekidfgkhnfagaabpddmioknbjglgp":{"disable_reasons":[1],"preferences":{}}}}}"#;
         let PatchOutcome::Patched(patched) = patch_str(state_one) else {
             panic!("expected Patched when state is 1");
         };
@@ -531,7 +549,9 @@ mod tests {
         assert!(is_valid_root_object(patched_str.as_bytes()));
         assert!(patched_str.contains(r#""theme":1"#));
         assert!(patched_str.contains(r#""network_prediction_options":2"#));
-        assert!(patched_str.contains(UBLOCK_EXT_ID));
+        for id in DISABLED_EXT_IDS {
+            assert!(patched_str.contains(id));
+        }
         assert_eq!(patch_str(&patched_str), PatchOutcome::AlreadyClean);
     }
 

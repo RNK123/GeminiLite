@@ -57,15 +57,70 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   return false;
 });
 
+let trackingChildTabs = false;
+let childTabPruneTimer = null;
+
+function syncChildTabListeners() {
+  const want = geminiChildTabs.size > 0;
+  if (want !== trackingChildTabs) {
+    trackingChildTabs = want;
+    if (want) {
+      chrome.tabs.onUpdated.addListener(onChildTabUpdated);
+      chrome.tabs.onRemoved.addListener(onChildTabRemoved);
+    } else {
+      if (typeof chrome.tabs.onUpdated.removeListener === "function") {
+        chrome.tabs.onUpdated.removeListener(onChildTabUpdated);
+      }
+      if (typeof chrome.tabs.onRemoved.removeListener === "function") {
+        chrome.tabs.onRemoved.removeListener(onChildTabRemoved);
+      }
+    }
+  }
+  if (!want && childTabPruneTimer !== null && typeof clearTimeout === "function") {
+    clearTimeout(childTabPruneTimer);
+    childTabPruneTimer = null;
+  }
+}
+
+function scheduleChildTabPrune() {
+  if (childTabPruneTimer !== null || typeof setTimeout !== "function") return;
+  childTabPruneTimer = setTimeout(() => {
+    childTabPruneTimer = null;
+    pruneMapByAge(geminiChildTabs, CHILD_TAB_TTL_MS, Date.now());
+    syncChildTabListeners();
+    if (geminiChildTabs.size > 0) scheduleChildTabPrune();
+  }, CHILD_TAB_TTL_MS + 50);
+}
+
+function onChildTabUpdated(tabId, changeInfo, tab) {
+  if (!geminiChildTabs.has(tabId)) return;
+  const candidate = (changeInfo && changeInfo.url) || (tab && (tab.pendingUrl || tab.url)) || "";
+  if (!candidate || candidate === "about:blank") return;
+  geminiChildTabs.delete(tabId);
+  syncChildTabListeners();
+  routeTab(tabId, candidate);
+}
+
+function onChildTabRemoved(tabId) {
+  if (!geminiChildTabs.delete(tabId)) return;
+  syncChildTabListeners();
+}
+
 chrome.tabs.onCreated.addListener((tab) => {
   if (!tab || tab.id == null || tab.openerTabId == null) return;
   const nowMs = Date.now();
   pruneMapByAge(geminiChildTabs, CHILD_TAB_TTL_MS, nowMs);
+  syncChildTabListeners();
   const handleOpener = (opener) => {
     if (!opener || !isGeminiPageUrl(opener.url)) return;
     const candidate = tab.pendingUrl || tab.url || "";
-    if (!candidate || candidate === "about:blank") geminiChildTabs.set(tab.id, nowMs);
-    else routeTab(tab.id, candidate);
+    if (!candidate || candidate === "about:blank") {
+      geminiChildTabs.set(tab.id, nowMs);
+      syncChildTabListeners();
+      scheduleChildTabPrune();
+    } else {
+      routeTab(tab.id, candidate);
+    }
   };
   try {
     const p = chrome.tabs.get(tab.openerTabId, (opener) => {
@@ -73,16 +128,4 @@ chrome.tabs.onCreated.addListener((tab) => {
     });
     if (p && typeof p.then === "function") p.then(handleOpener).catch(() => {});
   } catch (_) {}
-});
-
-chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
-  if (!geminiChildTabs.has(tabId)) return;
-  const candidate = (changeInfo && changeInfo.url) || (tab && (tab.pendingUrl || tab.url)) || "";
-  if (!candidate || candidate === "about:blank") return;
-  geminiChildTabs.delete(tabId);
-  routeTab(tabId, candidate);
-});
-
-chrome.tabs.onRemoved.addListener((tabId) => {
-  geminiChildTabs.delete(tabId);
 });

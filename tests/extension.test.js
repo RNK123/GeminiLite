@@ -195,6 +195,10 @@ test("clean.css: balanced braces, strictly gl-raw-ui scoped, Dark/Light tokens &
   assert(css.includes(".light-theme .glass-menu"));
   assert(css.includes("transition-duration: 1ms !important;"));
   assert(css.includes("animation-duration: 1ms !important;"));
+  assert(css.includes("zero-state-takeover-collage"));
+  assert(css.includes("content-visibility: auto"));
+  assert(css.includes(":not(.mcp-pseudo-fullscreen-active-turn)"));
+  assert(!css.includes("will-change: opacity"));
 });
 
 // ============================================================================
@@ -277,6 +281,12 @@ function createPerfEnv(rawAtBoot = false) {
     HTMLImageElement: FakeImg,
     PerformanceObserver: class PO { static get supportedEntryTypes() { return ["paint"]; } },
     ReportingObserver: class RO {},
+    performance: {
+      bufferSizes: [],
+      cleared: 0,
+      setResourceTimingBufferSize(n) { this.bufferSizes.push(n); },
+      clearResourceTimings() { this.cleared++; },
+    },
     Symbol,
     Object,
     Set,
@@ -309,6 +319,8 @@ function createPerfEnv(rawAtBoot = false) {
 
 test("perf.js: URL classification (allow vs 204 vs Clearcut 200 sleep)", () => {
   const env = createPerfEnv(false);
+  assert.deepStrictEqual(env.sandbox.performance.bufferSizes, [0]);
+  assert.strictEqual(env.sandbox.performance.cleared, 1);
 
   const allowed = [
     "https://gemini.google.com/_/BardChatUi/data/batchexecute?rpcids=abc",
@@ -386,6 +398,8 @@ test("perf.js: URL classification (allow vs 204 vs Clearcut 200 sleep)", () => {
 
 test("perf.js: XHR typed responses, abort(), reuse blocked->allowed & Image pixel short-circuit", () => {
   const env = createPerfEnv(false);
+  assert.deepStrictEqual(env.sandbox.performance.bufferSizes, [0]);
+  assert.strictEqual(env.sandbox.performance.cleared, 1);
 
   // ArrayBuffer response for Clearcut
   const x1 = new env.sandbox.XMLHttpRequest();
@@ -421,6 +435,8 @@ test("perf.js: XHR typed responses, abort(), reuse blocked->allowed & Image pixe
 
 test("perf.js: matchMedia, primes-tracing, PerformanceObserver & no preconnect/pointerdown hacks", () => {
   const env = createPerfEnv(false);
+  assert.deepStrictEqual(env.sandbox.performance.bufferSizes, [0]);
+  assert.strictEqual(env.sandbox.performance.cleared, 1);
 
   // No speculative preconnect links or pointerdown early-click hijacking
   assert.strictEqual(env.headLinks.length, 0);
@@ -450,6 +466,8 @@ test("perf.js: raw UI boot, fetch Request/URL inputs, XHR json/blob, ReportingOb
   // Raw UI at boot: matchMedia reduction disabled & primes-tracing exposed
   const rawEnv = createPerfEnv(true);
   assert(rawEnv.docEl.classList.contains("gl-raw-ui"));
+  assert.strictEqual(rawEnv.sandbox.performance.bufferSizes.length, 0);
+  assert.strictEqual(rawEnv.sandbox.performance.cleared, 0);
   assert.strictEqual(rawEnv.sandbox.matchMedia("(prefers-reduced-motion: reduce)").passthrough, true);
   const sym = Symbol.for("primes-tracing");
   const bridge = { id: 1 };
@@ -458,6 +476,8 @@ test("perf.js: raw UI boot, fetch Request/URL inputs, XHR json/blob, ReportingOb
 
   // fetch with Request-like object, URL instance, and malformed URL
   const env = createPerfEnv(false);
+  assert.deepStrictEqual(env.sandbox.performance.bufferSizes, [0]);
+  assert.strictEqual(env.sandbox.performance.cleared, 1);
   let clearcutRes = null;
   let blocked204Res = null;
   env.sandbox.fetch({ url: "https://play.google.com/log?format=json" }).then((r) => { clearcutRes = r; });
@@ -1253,11 +1273,24 @@ test("background.js: routes messages & Gemini child tabs to native host with ded
   const listeners = { onMessage: [], onCreated: [], onUpdated: [], onRemoved: [] };
   const nativeCalls = [];
   const removedTabs = [];
+  const timers = new Map();
+  let nextTimerId = 1;
+  let nowMs = 1000;
   const tabsById = new Map([[10, { id: 10, url: "https://gemini.google.com/app" }], [20, { id: 20, url: "https://example.com/" }]]);
+
+  class FakeDate {
+    static now() { return nowMs; }
+  }
 
   vm.runInNewContext(readExt("background.js"), {
     URL,
-    Date,
+    Date: FakeDate,
+    setTimeout: (fn, ms) => {
+      const id = nextTimerId++;
+      timers.set(id, { fn, ms });
+      return id;
+    },
+    clearTimeout: (id) => { timers.delete(id); },
     chrome: {
       runtime: {
         lastError: null,
@@ -1274,13 +1307,29 @@ test("background.js: routes messages & Gemini child tabs to native host with ded
           return Promise.resolve();
         },
         onCreated: { addListener: (fn) => listeners.onCreated.push(fn) },
-        onUpdated: { addListener: (fn) => listeners.onUpdated.push(fn) },
-        onRemoved: { addListener: (fn) => listeners.onRemoved.push(fn) }
+        onUpdated: {
+          addListener: (fn) => listeners.onUpdated.push(fn),
+          removeListener: (fn) => {
+            const idx = listeners.onUpdated.indexOf(fn);
+            if (idx !== -1) listeners.onUpdated.splice(idx, 1);
+          }
+        },
+        onRemoved: {
+          addListener: (fn) => listeners.onRemoved.push(fn),
+          removeListener: (fn) => {
+            const idx = listeners.onRemoved.indexOf(fn);
+            if (idx !== -1) listeners.onRemoved.splice(idx, 1);
+          }
+        }
       }
     }
   });
 
-  // 1. onMessage from Gemini tab -> native host + dedup
+  // 0. Boot: no onUpdated/onRemoved listeners attached (zero idle SW wakeups)
+  assert.strictEqual(listeners.onUpdated.length, 0);
+  assert.strictEqual(listeners.onRemoved.length, 0);
+
+  // 1. onMessage from Gemini tab -> native host + dedup (listeners remain detached)
   const replies = [];
   listeners.onMessage[0](
     { type: "openExternal", url: "https://rust-lang.org/" },
@@ -1302,18 +1351,34 @@ test("background.js: routes messages & Gemini child tabs to native host with ded
   assert.strictEqual(nativeCalls.length, 1);
   assert.strictEqual(nativeCalls[0].host, "com.geminilite.opener");
   assert.strictEqual(nativeCalls[0].payload.url, "https://rust-lang.org/");
+  assert.strictEqual(listeners.onUpdated.length, 0);
+  assert.strictEqual(listeners.onRemoved.length, 0);
 
-  // 2. Child tab opened from Gemini with about:blank -> updated to external URL
+  // 2. Child tab opened from Gemini with about:blank -> attaches listeners, then detaches on route
   listeners.onCreated[0]({ id: 101, openerTabId: 10, url: "about:blank" });
+  assert.strictEqual(listeners.onUpdated.length, 1);
+  assert.strictEqual(listeners.onRemoved.length, 1);
   listeners.onUpdated[0](101, { url: "https://developer.mozilla.org/" }, { id: 101 });
   assert.strictEqual(nativeCalls.length, 2);
   assert.strictEqual(nativeCalls[1].payload.url, "https://developer.mozilla.org/");
   assert.deepStrictEqual(removedTabs, [101]);
+  assert.strictEqual(listeners.onUpdated.length, 0);
+  assert.strictEqual(listeners.onRemoved.length, 0);
 
   // 3. Child tab opened from non-Gemini tab must be ignored
   listeners.onCreated[0]({ id: 102, openerTabId: 20, pendingUrl: "https://another.example/" });
   assert.strictEqual(nativeCalls.length, 2);
   assert.deepStrictEqual(removedTabs, [101]);
+  assert.strictEqual(listeners.onUpdated.length, 0);
+
+  // 4. Stale about:blank child tab detaches listeners via TTL prune timer
+  listeners.onCreated[0]({ id: 103, openerTabId: 10, url: "about:blank" });
+  assert.strictEqual(listeners.onUpdated.length, 1);
+  assert.strictEqual(timers.size, 1);
+  nowMs += 20000;
+  for (const { fn } of [...timers.values()]) fn();
+  assert.strictEqual(listeners.onUpdated.length, 0);
+  assert.strictEqual(listeners.onRemoved.length, 0);
 });
 
 console.log(`All ${passed} extension tests passed.`);

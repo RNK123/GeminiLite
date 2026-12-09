@@ -33,6 +33,7 @@ html:not(.gl-raw-ui) {
   & .zero-state-suggestions,
   & zero-state-banners,
   & zero-state-disclaimers,
+  & zero-state-takeover-collage,
   & modular-zero-state-sparkle-animation,
   & intent-card-bar,
   & intent-chips-block,
@@ -239,6 +240,15 @@ html:not(.gl-raw-ui) {
     filter: none !important;
   }
 
+  & .item-float, & .card-burst, & .collage-sticker,
+  & .greeting-headline, & .greeting-subtitle, & .greeting-cta-wrapper {
+    animation: none !important;
+    will-change: auto !important;
+  }
+
+  & .sticker-image { filter: none !important; }
+  & .card-face { box-shadow: none !important; }
+
   & .nl-fg-layer { mix-blend-mode: normal !important; }
 
   & .deep-zoom-opt-in-container.loading-animation::before,
@@ -324,6 +334,8 @@ html:not(.gl-raw-ui) {
   & .glass-menu .submenu-container > gem-menu,
   & .glass-menu.cdk-overlay-pane > div:not(.submenu-scrim),
   & .glass-menu.cdk-overlay-pane > gem-menu,
+  & .mat-mdc-dialog-surface,
+  & .back-to-bottom-fab,
   & input-area-v2 {
     box-shadow: none !important;
     border: 1px solid var(--gem-sys-color--outline-variant, rgba(128, 128, 128, 0.22)) !important;
@@ -401,7 +413,12 @@ html:not(.gl-raw-ui) {
     will-change: auto !important;
   }
 
-  & .sidenav-with-history-container .chat-history { will-change: opacity; }
+  & .sidenav-with-history-container .chat-history { will-change: auto !important; }
+
+  & .conversation-container:not(.mcp-pseudo-fullscreen-active-turn):not(:last-child) {
+    content-visibility: auto;
+    contain-intrinsic-size: auto 500px;
+  }
 
   & infinite-scroller, & .sidenav-with-history-container .chat-history, & .chat-container, & bard-sidenav-content {
     overscroll-behavior: contain;

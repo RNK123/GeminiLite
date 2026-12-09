@@ -13,6 +13,9 @@ const HELIUM_WRAPPER: &str = "/opt/helium-browser-bin/helium-wrapper";
 const SYS_FLAGS_CONF: &str = "/etc/helium-browser-flags.conf";
 const GEMINI_URL: &str = "https://gemini.google.com/app";
 const DISK_CACHE_SIZE_BYTES: &str = "268435456";
+const GPU_MEM_LIMIT_MB: &str = "128";
+const RASTER_THREADS: &str = "2";
+const ISOLATED_JS_FLAGS: &str = "--max-semi-space-size=2 --memory-reducer-for-small-heaps --flush-bytecode --flush-baseline-code";
 
 // Vulkan is incompatible with --ozone-platform=wayland in Helium 158; applied on X11 only.
 const GPU_FEATURES: &[&str] = &["Vulkan", "DefaultANGLEVulkan", "VulkanFromANGLE"];
@@ -41,6 +44,39 @@ const ISOLATED_DISABLE_FEATURES: &[&str] = &[
     "Glic",
     "HistoryClusters",
     "SegmentationPlatform",
+    "BackForwardCache",
+    "MemoryCacheStrongReference",
+    "PartitionAllocLargeThreadCacheSize",
+    "PartitionAllocLargeEmptySlotSpanRing",
+    "V8ScavengerHigherCapacity",
+    "LessAggressiveParkableString",
+    "AttributionReporting",
+    "BrowsingTopics",
+    "Fledge",
+    "InterestGroupStorage",
+];
+
+const ISOLATED_ENABLE_FEATURES: &[&str] = &[
+    "UseZstdForParkableStrings",
+    "CompressParkableStrings",
+    "ANGLETrimMemory",
+    "ReclaimOldPrepaintTiles",
+    "ReclaimPrepaintTilesWhenIdle",
+    "EvictionUnlocksResources",
+    "ThrottleRepeatedNoDamageFrames",
+    "MemoryCacheIntelligentPruning",
+    "MemoryPurgeInBackground",
+    "MemoryPurgeOnFreeze",
+    "PartitionAllocMemoryReclaimer",
+    "PartitionAllocUseDenserDistribution",
+    "PartitionAllocSortSmallerSlotSpanFreeLists",
+    "V8MemoryReducer",
+    "V8MemoryReducerDelay:V8MemoryReducerDelayInSeconds/2",
+    "Canvas2DHibernation",
+    "Canvas2DHibernationReleaseTransferMemory",
+    "Canvas2DReclaimUnusedResources",
+    "AlignWakeUps",
+    "IntensiveWakeUpThrottling",
 ];
 
 // Verified CLI switches in Helium 0.22.7.1 (Chromium 158).
@@ -92,6 +128,7 @@ pub fn launch(
             profile_dir,
             wayland_active,
             effective_portal_theme,
+            has_hardware_vulkan_icd(),
         );
         let ld_path = build_ld_library_path(env::var("LD_LIBRARY_PATH").ok().as_deref());
 
@@ -118,6 +155,7 @@ pub fn launch(
             profile_dir,
             wayland_active,
             effective_portal_theme,
+            has_hardware_vulkan_icd(),
         )
     } else {
         vec![format!("--app={GEMINI_URL}")]
@@ -143,6 +181,36 @@ pub fn launch(
 
 fn is_wayland_session() -> bool {
     env::var_os("WAYLAND_DISPLAY").is_some_and(|v| !v.is_empty())
+}
+
+fn has_hardware_vulkan_icd() -> bool {
+    let is_hw_json = |p: &Path| {
+        p.extension().is_some_and(|e| e == "json")
+            && p.file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| {
+                    let lower = n.to_ascii_lowercase();
+                    !lower.contains("lvp") && !lower.contains("swiftshader")
+                })
+    };
+    for var in ["VK_DRIVER_FILES", "VK_ICD_FILENAMES"] {
+        if let Ok(val) = env::var(var)
+            && !val.is_empty()
+        {
+            return val.split(':').map(Path::new).any(|p| p.is_file() && is_hw_json(p));
+        }
+    }
+    for dir in ["/usr/share/vulkan/icd.d", "/etc/vulkan/icd.d"] {
+        if let Ok(entries) = fs::read_dir(dir) {
+            for entry in entries.flatten() {
+                let p = entry.path();
+                if p.is_file() && is_hw_json(&p) {
+                    return true;
+                }
+            }
+        }
+    }
+    false
 }
 
 fn build_ld_library_path(existing: Option<&str>) -> String {
@@ -250,17 +318,23 @@ struct FlagMerger {
     other: Vec<String>,
 }
 
+fn feature_base(feat: &str) -> &str {
+    feat.split(':').next().unwrap_or(feat)
+}
+
 impl FlagMerger {
     fn push_feature_csv(target: &mut Vec<String>, csv: &str) {
         for feat in csv.split(',').map(str::trim).filter(|f| !f.is_empty()) {
-            if !target.iter().any(|existing| existing == feat) {
+            let base = feature_base(feat);
+            if !target.iter().any(|existing| feature_base(existing) == base) {
                 target.push(feat.to_string());
             }
         }
     }
 
     fn has_feature(list: &[String], feat: &str) -> bool {
-        list.iter().any(|f| f == feat)
+        let base = feature_base(feat);
+        list.iter().any(|f| feature_base(f) == base)
     }
 
     fn remove_features(list: &mut Vec<String>, to_remove: &[&str]) {
@@ -329,6 +403,12 @@ fn single_value_prefix(flag: &str) -> Option<&'static str> {
         "--ui-toolkit=",
         "--gtk-version=",
         "--origin-to-force-quic-on=",
+        "--use-gl=",
+        "--use-angle=",
+        "--force-gpu-mem-available-mb=",
+        "--gpu-rasterization-msaa-sample-count=",
+        "--num-raster-threads=",
+        "--js-flags=",
     ];
     PREFIXES.iter().copied().find(|p| flag.starts_with(p))
 }
@@ -340,6 +420,7 @@ fn build_direct_args(
     profile_dir: &Path,
     wayland_active: bool,
     portal_theme: PortalTheme,
+    has_vulkan_icd: bool,
 ) -> Vec<String> {
     let mut merger = FlagMerger::default();
     for flag in config_flags {
@@ -374,6 +455,10 @@ fn build_direct_args(
     if use_wayland {
         // Wayland in Helium 158 uses EGL/GL; Vulkan triggers a surface-factory error and extra RADV probe.
         FlagMerger::remove_features(&mut merger.enable_features, GPU_FEATURES);
+        if has_vulkan_icd && !merger.has_prefix("--use-gl=") && !merger.has_prefix("--use-angle=") {
+            merger.push_unique("--use-gl=angle");
+            merger.push_unique("--use-angle=vulkan");
+        }
     } else {
         for feat in GPU_FEATURES {
             if !FlagMerger::has_feature(&merger.disable_features, feat) {
@@ -403,11 +488,32 @@ fn build_direct_args(
         if !merger.has_prefix("--disk-cache-size=") {
             merger.push_unique(&format!("--disk-cache-size={DISK_CACHE_SIZE_BYTES}"));
         }
+        if !merger.has_prefix("--force-gpu-mem-available-mb=") {
+            merger.push_unique(&format!("--force-gpu-mem-available-mb={GPU_MEM_LIMIT_MB}"));
+        }
+        if !merger.has_prefix("--gpu-rasterization-msaa-sample-count=") {
+            merger.push_unique("--gpu-rasterization-msaa-sample-count=0");
+        }
+        if !merger.has_prefix("--num-raster-threads=") {
+            merger.push_unique(&format!("--num-raster-threads={RASTER_THREADS}"));
+        }
+        if !merger.has_prefix("--js-flags=") {
+            merger.push_unique(&format!("--js-flags={ISOLATED_JS_FLAGS}"));
+        }
         for flag in ISOLATED_COLD_START_FLAGS {
             merger.push_unique(flag);
         }
+        for feat in ISOLATED_ENABLE_FEATURES {
+            if !FlagMerger::has_feature(&merger.disable_features, feat)
+                && !FlagMerger::has_feature(&merger.enable_features, feat)
+            {
+                FlagMerger::push_feature_csv(&mut merger.enable_features, feat);
+            }
+        }
         for feat in ISOLATED_DISABLE_FEATURES {
-            FlagMerger::push_feature_csv(&mut merger.disable_features, feat);
+            if !FlagMerger::has_feature(&merger.enable_features, feat) {
+                FlagMerger::push_feature_csv(&mut merger.disable_features, feat);
+            }
         }
         if use_wayland
             && portal_theme != PortalTheme::Unavailable
@@ -467,7 +573,7 @@ mod tests {
         let ext = Path::new("/home/eren/.local/share/gemini-lite/extension");
         let prof = Path::new("/home/eren/.local/share/gemini-lite/profile");
 
-        let args = build_direct_args(true, conf_flags, ext, prof, true, PortalTheme::Dark);
+        let args = build_direct_args(true, conf_flags, ext, prof, true, PortalTheme::Dark, true);
 
         assert_eq!(
             args.iter()
@@ -507,13 +613,27 @@ mod tests {
             1
         );
         assert!(args.contains(&"--ozone-platform=wayland".to_string()));
+        assert!(args.contains(&"--use-gl=angle".to_string()));
+        assert!(args.contains(&"--use-angle=vulkan".to_string()));
+        assert!(args.contains(&"--force-gpu-mem-available-mb=128".to_string()));
+        assert!(args.contains(&"--gpu-rasterization-msaa-sample-count=0".to_string()));
+        assert!(args.contains(&"--num-raster-threads=2".to_string()));
+        assert!(args.contains(&format!("--js-flags={ISOLATED_JS_FLAGS}")));
         assert_eq!(
             args.iter()
                 .filter(|a| a.starts_with("--enable-features="))
                 .count(),
             1
         );
-        assert!(args.contains(&"--enable-features=CustomFeat".to_string()));
+        let enabled = args
+            .iter()
+            .find(|a| a.starts_with("--enable-features="))
+            .unwrap();
+        assert!(enabled.contains("CustomFeat"));
+        assert!(!enabled.contains("Vulkan,"));
+        for feat in ISOLATED_ENABLE_FEATURES {
+            assert!(enabled.contains(feat), "missing enabled feature {feat}");
+        }
         assert_eq!(
             args.iter()
                 .filter(|a| a.starts_with("--disable-features="))
@@ -527,6 +647,7 @@ mod tests {
         assert!(disabled.contains("ExistingDisabled"));
         assert!(disabled.contains("SpareRendererForSitePerProcess"));
         assert!(!disabled.contains("NetworkServiceOutOfProcess"));
+        assert!(!disabled.contains("AudioServiceOutOfProcess"));
         for feat in ISOLATED_DISABLE_FEATURES {
             assert!(disabled.contains(feat), "missing disabled feature {feat}");
         }
@@ -543,13 +664,14 @@ mod tests {
         let ext = Path::new("/home/eren/.local/share/gemini-lite/extension");
         let prof = Path::new("/home/eren/.local/share/gemini-lite/profile");
 
-        let light = build_direct_args(true, vec![], ext, prof, true, PortalTheme::Light);
+        let light = build_direct_args(true, vec![], ext, prof, true, PortalTheme::Light, false);
         assert!(light.contains(&"--ui-toolkit=fallback".to_string()));
         assert!(light.contains(&"--enable-wayland-ime".to_string()));
         assert!(!light.iter().any(|a| a == "--force-dark-mode"));
+        assert!(!light.iter().any(|a| a == "--use-angle=vulkan"));
 
         let unavailable =
-            build_direct_args(true, vec![], ext, prof, true, PortalTheme::Unavailable);
+            build_direct_args(true, vec![], ext, prof, true, PortalTheme::Unavailable, false);
         assert!(!unavailable.iter().any(|a| a == "--ui-toolkit=fallback"));
         assert!(!unavailable.iter().any(|a| a == "--enable-wayland-ime"));
         assert!(!unavailable.iter().any(|a| a == "--force-dark-mode"));
@@ -561,6 +683,7 @@ mod tests {
             prof,
             true,
             PortalTheme::Dark,
+            false,
         );
         assert!(user_gtk.contains(&"--ui-toolkit=gtk".to_string()));
         assert!(!user_gtk.iter().any(|a| a == "--ui-toolkit=fallback"));
@@ -573,6 +696,7 @@ mod tests {
             prof,
             true,
             PortalTheme::Dark,
+            false,
         );
         assert!(user_gtk4.contains(&"--gtk-version=4".to_string()));
         assert!(!user_gtk4.iter().any(|a| a == "--ui-toolkit=fallback"));
@@ -589,7 +713,7 @@ mod tests {
             "--ozone-platform-hint=auto".to_string(),
             "--ozone-platform=x11".to_string(),
         ];
-        let args = build_direct_args(true, conf, ext, prof, true, PortalTheme::Dark);
+        let args = build_direct_args(true, conf, ext, prof, true, PortalTheme::Dark, true);
         assert!(args.contains(&"--disk-cache-dir=/custom/cache".to_string()));
         assert!(args.contains(&"--disk-cache-size=536870912".to_string()));
         assert_eq!(
@@ -610,7 +734,7 @@ mod tests {
         assert!(enabled.contains("DefaultANGLEVulkan"));
         assert!(enabled.contains("VulkanFromANGLE"));
 
-        let args_no_wl = build_direct_args(true, vec![], ext, prof, false, PortalTheme::Dark);
+        let args_no_wl = build_direct_args(true, vec![], ext, prof, false, PortalTheme::Dark, true);
         assert!(args_no_wl.contains(&"--ozone-platform-hint=auto".to_string()));
         assert!(!args_no_wl.iter().any(|a| a == "--ui-toolkit=fallback"));
         assert!(
@@ -631,7 +755,7 @@ mod tests {
         let ext = Path::new("/home/eren/.local/share/gemini-lite/extension");
         let prof = Path::new("/home/eren/.local/share/gemini-lite/profile");
 
-        let args = build_direct_args(false, conf_flags, ext, prof, true, PortalTheme::Dark);
+        let args = build_direct_args(false, conf_flags, ext, prof, true, PortalTheme::Dark, false);
 
         assert!(!args.iter().any(|a| a.starts_with("--user-data-dir=")));
         assert!(
@@ -665,9 +789,32 @@ mod tests {
             prof,
             true,
             PortalTheme::Dark,
+            false,
         );
         assert!(!shared_wl.iter().any(|a| a.starts_with("--enable-features=")));
         assert!(!shared_wl.iter().any(|a| a == "--ui-toolkit=fallback"));
+    }
+
+    #[test]
+    fn test_user_overrides_for_gpu_v8_and_features_respected() {
+        let ext = Path::new("/home/eren/.local/share/gemini-lite/extension");
+        let prof = Path::new("/home/eren/.local/share/gemini-lite/profile");
+        let conf = vec![
+            "--use-angle=gl-egl".to_string(),
+            "--force-gpu-mem-available-mb=256".to_string(),
+            "--js-flags=--max-semi-space-size=8".to_string(),
+            "--disable-features=V8MemoryReducerDelay".to_string(),
+        ];
+        let args = build_direct_args(true, conf, ext, prof, true, PortalTheme::Dark, true);
+        assert!(args.contains(&"--use-angle=gl-egl".to_string()));
+        assert!(!args.iter().any(|a| a == "--use-angle=vulkan"));
+        assert!(args.contains(&"--force-gpu-mem-available-mb=256".to_string()));
+        assert!(args.contains(&"--js-flags=--max-semi-space-size=8".to_string()));
+        let enabled = args
+            .iter()
+            .find(|a| a.starts_with("--enable-features="))
+            .unwrap();
+        assert!(!enabled.contains("V8MemoryReducerDelay"));
     }
 
     #[test]

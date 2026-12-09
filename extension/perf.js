@@ -43,6 +43,12 @@
         window[name] = NoopObserver;
       }
     }
+    if (typeof performance === "object" && performance) {
+      try {
+        if (typeof performance.setResourceTimingBufferSize === "function") performance.setResourceTimingBufferSize(0);
+        if (typeof performance.clearResourceTimings === "function") performance.clearResourceTimings();
+      } catch (_) {}
+    }
   }
 
   if (typeof Symbol === "function" && typeof Symbol.for === "function") {
