@@ -199,6 +199,8 @@ test("clean.css: balanced braces, strictly gl-raw-ui scoped, Dark/Light tokens &
   assert(css.includes("content-visibility: auto"));
   assert(css.includes(":not(.mcp-pseudo-fullscreen-active-turn)"));
   assert(!css.includes("will-change: opacity"));
+  assert(css.includes("button.back-to-bottom-fab"), "clean.css must scope back-to-bottom-fab border to button, not host wrapper");
+  assert(!/&\s+\.back-to-bottom-fab\b/.test(css), "bare .back-to-bottom-fab draws a square border on the opaque host wrapper");
 });
 
 // ============================================================================
