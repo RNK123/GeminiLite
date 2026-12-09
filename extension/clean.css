@@ -224,6 +224,10 @@ html:not(.gl-raw-ui) {
     display: none !important;
   }
 
+  & .mobile-controls > :not(sidenav-mavatar-footer) {
+    min-height: 0 !important;
+  }
+
   /* 2. Heavy GPU effects: background blobs, Perlin blurs, glows & 100px input blur */
   & .nl-blob, & .nl-bg-blob, & .nl-fg-blob, & .perlin-bg, & .gradient-strip,
   & .lm-glow, & .background-glow, & .animated-background,

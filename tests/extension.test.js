@@ -935,7 +935,8 @@ test("clean.js & clean.css: narrow/mobile viewport sidebar clutter & mobile sett
     ".mavatar-get-app-icon-button",
     ".mavatar-download-button",
     '[data-test-id="get-app-button"]',
-    '[data-test-id="mobile-tool-upgrade-banner"]'
+    '[data-test-id="mobile-tool-upgrade-banner"]',
+    '.mobile-controls > :not(sidenav-mavatar-footer)'
   ]) {
     assert(css.includes(sel), `clean.css must hide narrow/mobile clutter selector: ${sel}`);
   }
