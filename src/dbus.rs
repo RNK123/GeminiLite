@@ -25,15 +25,6 @@ const MAX_SASL_LINE: usize = 512;
 const RX_CHUNK: usize = 4096;
 const DEFAULT_TIMEOUT: Duration = Duration::from_millis(150);
 
-pub struct MethodCall<'a> {
-    pub dest: &'a str,
-    pub path: &'a str,
-    pub iface: &'a str,
-    pub member: &'a str,
-    pub sig: &'a str,
-    pub body: &'a [u8],
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PortalTheme {
     Unavailable,
@@ -160,15 +151,15 @@ impl DBusConn {
         // Pipeline "BEGIN\r\n" + org.freedesktop.DBus.Hello in one single write_all() syscall.
         self.tx_buf.clear();
         self.tx_buf.extend_from_slice(b"BEGIN\r\n");
-        let hello = MethodCall {
-            dest: "org.freedesktop.DBus",
-            path: "/org/freedesktop/DBus",
-            iface: "org.freedesktop.DBus",
-            member: "Hello",
-            sig: "",
-            body: &[],
-        };
-        let serial = self.append_method_call(&hello, 0);
+        let serial = self.append_method_call(
+            "org.freedesktop.DBus",
+            "/org/freedesktop/DBus",
+            "org.freedesktop.DBus",
+            "Hello",
+            "",
+            &[],
+            0,
+        );
         self.stream.write_all(&self.tx_buf).ok()?;
 
         let reply = self.wait_for_reply(serial, &mut |_| {})?;
@@ -191,14 +182,14 @@ impl DBusConn {
         let mut body = Vec::with_capacity(64);
         enc_str(&mut body, "org.freedesktop.appearance");
         enc_str(&mut body, "color-scheme");
-        let Some(reply) = self.call_simple(&MethodCall {
-            dest: "org.freedesktop.portal.Desktop",
-            path: "/org/freedesktop/portal/desktop",
-            iface: "org.freedesktop.portal.Settings",
-            member: "Read",
-            sig: "ss",
-            body: &body,
-        }) else {
+        let Some(reply) = self.call_simple(
+            "org.freedesktop.portal.Desktop",
+            "/org/freedesktop/portal/desktop",
+            "org.freedesktop.portal.Settings",
+            "Read",
+            "ss",
+            &body,
+        ) else {
             return PortalTheme::Unavailable;
         };
         if !reply.is_reply() {
@@ -215,23 +206,45 @@ impl DBusConn {
         let _ = self.stream.set_read_timeout(Some(timeout));
     }
 
-    pub fn call_simple(&mut self, req: &MethodCall<'_>) -> Option<DBusMsg> {
-        self.call(req, &mut |_| {})
+    pub fn call_simple(
+        &mut self,
+        dest: &str,
+        path: &str,
+        iface: &str,
+        member: &str,
+        sig: &str,
+        body: &[u8],
+    ) -> Option<DBusMsg> {
+        self.call(dest, path, iface, member, sig, body, &mut |_| {})
     }
 
-    pub fn call_no_reply(&mut self, req: &MethodCall<'_>) {
+    pub fn call_no_reply(
+        &mut self,
+        dest: &str,
+        path: &str,
+        iface: &str,
+        member: &str,
+        sig: &str,
+        body: &[u8],
+    ) {
         self.tx_buf.clear();
-        self.append_method_call(req, FLAG_NO_REPLY_EXPECTED);
+        self.append_method_call(dest, path, iface, member, sig, body, FLAG_NO_REPLY_EXPECTED);
         let _ = self.stream.write_all(&self.tx_buf);
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn call<F: FnMut(&DBusMsg)>(
         &mut self,
-        req: &MethodCall<'_>,
+        dest: &str,
+        path: &str,
+        iface: &str,
+        member: &str,
+        sig: &str,
+        body: &[u8],
         on_other: &mut F,
     ) -> Option<DBusMsg> {
         self.tx_buf.clear();
-        let serial = self.append_method_call(req, 0);
+        let serial = self.append_method_call(dest, path, iface, member, sig, body, 0);
         self.stream.write_all(&self.tx_buf).ok()?;
         self.wait_for_reply(serial, on_other)
     }
@@ -262,16 +275,26 @@ impl DBusConn {
         None
     }
 
-    fn append_method_call(&mut self, req: &MethodCall<'_>, flags: u8) -> u32 {
+    #[allow(clippy::too_many_arguments)]
+    fn append_method_call(
+        &mut self,
+        dest: &str,
+        path: &str,
+        iface: &str,
+        member: &str,
+        sig: &str,
+        body: &[u8],
+        flags: u8,
+    ) -> u32 {
         self.hdr_buf.clear();
-        push_hdr_str(&mut self.hdr_buf, HDR_PATH, "o", req.path);
-        push_hdr_str(&mut self.hdr_buf, HDR_INTERFACE, "s", req.iface);
-        push_hdr_str(&mut self.hdr_buf, HDR_MEMBER, "s", req.member);
-        push_hdr_str(&mut self.hdr_buf, HDR_DESTINATION, "s", req.dest);
-        if !req.sig.is_empty() {
-            push_hdr_sig(&mut self.hdr_buf, HDR_SIGNATURE, req.sig);
+        push_hdr_str(&mut self.hdr_buf, HDR_PATH, "o", path);
+        push_hdr_str(&mut self.hdr_buf, HDR_INTERFACE, "s", iface);
+        push_hdr_str(&mut self.hdr_buf, HDR_MEMBER, "s", member);
+        push_hdr_str(&mut self.hdr_buf, HDR_DESTINATION, "s", dest);
+        if !sig.is_empty() {
+            push_hdr_sig(&mut self.hdr_buf, HDR_SIGNATURE, sig);
         }
-        self.append_msg(MSG_METHOD_CALL, flags, req.body)
+        self.append_msg(MSG_METHOD_CALL, flags, body)
     }
 
     fn append_msg(&mut self, mtype: u8, flags: u8, body: &[u8]) -> u32 {
@@ -295,15 +318,12 @@ impl DBusConn {
     }
 
     fn read_crlf_line(&mut self) -> Option<usize> {
-        let mut scan = self.rx_pos;
         loop {
-            if self.rx_buf.len() > scan + 1 {
-                for i in scan..self.rx_buf.len() - 1 {
-                    if self.rx_buf[i] == b'\r' && self.rx_buf[i + 1] == b'\n' {
-                        return Some(i + 2);
-                    }
-                }
-                scan = self.rx_buf.len() - 1;
+            if let Some(rel) = self.rx_buf[self.rx_pos..]
+                .windows(2)
+                .position(|w| w == b"\r\n")
+            {
+                return Some(self.rx_pos + rel + 2);
             }
             if self.rx_buf.len() - self.rx_pos > MAX_SASL_LINE {
                 return None;
@@ -409,21 +429,9 @@ pub fn enc_str(buf: &mut Vec<u8>, s: &str) {
     buf.push(0);
 }
 
-fn write_uid_hex(out: &mut Vec<u8>, mut uid: u32) {
-    const HEX: &[u8; 16] = b"0123456789abcdef";
-    let mut digits = [0u8; 10];
-    let mut len = 0;
-    loop {
-        digits[len] = b'0' + (uid % 10) as u8;
-        len += 1;
-        uid /= 10;
-        if uid == 0 {
-            break;
-        }
-    }
-    for &b in digits[..len].iter().rev() {
-        out.push(HEX[(b >> 4) as usize]);
-        out.push(HEX[(b & 0x0f) as usize]);
+fn write_uid_hex(out: &mut Vec<u8>, uid: u32) {
+    for b in uid.to_string().bytes() {
+        let _ = write!(out, "{b:02x}");
     }
 }
 
@@ -522,7 +530,7 @@ fn session_bus_path() -> Option<PathBuf> {
 }
 
 fn decode_percent(input: &str) -> String {
-    if !input.as_bytes().contains(&b'%') {
+    if !input.contains('%') {
         return input.to_string();
     }
     let bytes = input.as_bytes();
@@ -531,9 +539,12 @@ fn decode_percent(input: &str) -> String {
     while i < bytes.len() {
         if bytes[i] == b'%'
             && i + 2 < bytes.len()
-            && let (Some(hi), Some(lo)) = (hex_val(bytes[i + 1]), hex_val(bytes[i + 2]))
+            && let (Some(hi), Some(lo)) = (
+                (bytes[i + 1] as char).to_digit(16),
+                (bytes[i + 2] as char).to_digit(16),
+            )
         {
-            out.push((hi << 4) | lo);
+            out.push(((hi << 4) | lo) as u8);
             i += 3;
             continue;
         }
@@ -541,15 +552,6 @@ fn decode_percent(input: &str) -> String {
         i += 1;
     }
     String::from_utf8_lossy(&out).into_owned()
-}
-
-fn hex_val(b: u8) -> Option<u8> {
-    match b {
-        b'0'..=b'9' => Some(b - b'0'),
-        b'a'..=b'f' => Some(b - b'a' + 10),
-        b'A'..=b'F' => Some(b - b'A' + 10),
-        _ => None,
-    }
 }
 
 fn align_pad(buf: &mut Vec<u8>, align: usize) {
@@ -565,25 +567,25 @@ fn enc_sig(buf: &mut Vec<u8>, s: &str) {
     buf.push(0);
 }
 
-fn push_hdr_str(arr: &mut Vec<u8>, code: u8, sig: &str, val: &str) {
+fn push_hdr(arr: &mut Vec<u8>, code: u8, sig: &str) {
     align_pad(arr, 8);
     arr.push(code);
     enc_sig(arr, sig);
+}
+
+fn push_hdr_str(arr: &mut Vec<u8>, code: u8, sig: &str, val: &str) {
+    push_hdr(arr, code, sig);
     enc_str(arr, val);
 }
 
 fn push_hdr_u32(arr: &mut Vec<u8>, code: u8, val: u32) {
-    align_pad(arr, 8);
-    arr.push(code);
-    enc_sig(arr, "u");
+    push_hdr(arr, code, "u");
     align_pad(arr, 4);
     arr.extend_from_slice(&val.to_le_bytes());
 }
 
 fn push_hdr_sig(arr: &mut Vec<u8>, code: u8, val: &str) {
-    align_pad(arr, 8);
-    arr.push(code);
-    enc_sig(arr, "g");
+    push_hdr(arr, code, "g");
     enc_sig(arr, val);
 }
 

@@ -1,472 +1,364 @@
-/* ==========================================================================
-   GeminiLite Clean UI & 180 Hz Rendering Optimization
-   Every selector is strictly prefixed with html:not(.gl-raw-ui) (Ctrl+Shift+U).
-   Zero universal_rules_ selectors (all rightmost compounds bucket-keyed).
-   ========================================================================== */
-
-/* 1. Declutter: zero-FOUC hiding of non-essential nav, upsells, menus & disclaimers */
-html:not(.gl-raw-ui) [data-gl-hidden="1"],
-html:not(.gl-raw-ui) my-stuff-side-nav-entry-button,
-html:not(.gl-raw-ui) bot-list-side-nav-entry-button,
-html:not(.gl-raw-ui) gems-list-container,
-html:not(.gl-raw-ui) gems-list-side-nav-entry,
-html:not(.gl-raw-ui) side-nav-activity-button,
-html:not(.gl-raw-ui) keyboard-shortcuts-settings-menu-item,
-html:not(.gl-raw-ui) .settings-upgrade-menu-item,
-html:not(.gl-raw-ui) .desktop-settings-menu.p42-enabled .settings-menu-section-header,
-html:not(.gl-raw-ui) upsell-button,
-html:not(.gl-raw-ui) g1-dynamic-upsell-button,
-html:not(.gl-raw-ui) m10n-button,
-html:not(.gl-raw-ui) referral-button,
-html:not(.gl-raw-ui) .new-badge,
-html:not(.gl-raw-ui) hallucination-disclaimer,
-html:not(.gl-raw-ui) .hallucination-disclaimer,
-html:not(.gl-raw-ui) model-response-disclaimers,
-html:not(.gl-raw-ui) signed-out-disclaimer,
-html:not(.gl-raw-ui) .disclaimer-container,
-html:not(.gl-raw-ui) .bottom-disclaimer,
-html:not(.gl-raw-ui) location-footer,
-html:not(.gl-raw-ui) side-nav-location-footer,
-html:not(.gl-raw-ui) .location-footer,
-html:not(.gl-raw-ui) zero-state-suggestions,
-html:not(.gl-raw-ui) .zero-state-suggestions,
-html:not(.gl-raw-ui) zero-state-banners,
-html:not(.gl-raw-ui) zero-state-disclaimers,
-html:not(.gl-raw-ui) modular-zero-state-sparkle-animation,
-html:not(.gl-raw-ui) intent-card-bar,
-html:not(.gl-raw-ui) intent-chips-block,
-html:not(.gl-raw-ui) prompt-suggestion-card-v2,
-html:not(.gl-raw-ui) discovery-feed-card-block,
-html:not(.gl-raw-ui) server-driven-discovery-banner,
-html:not(.gl-raw-ui) memory-extraction-discovery-banner,
-html:not(.gl-raw-ui) personal-intelligence-banner,
-html:not(.gl-raw-ui) brand-kit-discovery-banner,
-html:not(.gl-raw-ui) gbp-discovery-banner,
-html:not(.gl-raw-ui) student-verification-banner,
-html:not(.gl-raw-ui) .suggestion-chips-container,
-html:not(.gl-raw-ui) .suggestions-container,
-html:not(.gl-raw-ui) #gbwa,
-html:not(.gl-raw-ui) iframe[src*="ogs.google.com"][src*="/widget/app"],
-html:not(.gl-raw-ui) [data-test-id]:is(
-  [data-test-id*="hallucination-disclaimer"],
-  [data-test-id*="zero-state-suggestion"],
-  [data-test-id="new-badge"],
-  [data-test-id="growth-soft-badge"],
-  [data-test-id="soft-badge-dot"],
-  [data-test-id="soft-badge-dot-inline"],
-  [data-test-id="soft-badge-dot-inline-leading"],
-  [data-test-id="get-app-banner"],
-  [data-test-id="llm-history-import-banner"],
-  [data-test-id="pup-user-banner"],
-  [data-test-id="free-edu-data-protection-banner"],
-  [data-test-id="experiment-driven-banner"],
-  [data-test-id="announcement-banner-container"],
-  [data-test-id="internal-environment-banner"],
-  [data-test-id="gbp-discovery-banner-counterfactual"],
-  [data-test-id="signed-out-highly-regulated-disclaimer"],
-  [data-test-id="signed-out-highly-regulated-zero-state-disclaimer"],
-  [data-test-id="empty-disclaimer"],
-  [data-test-id="try-bard-advanced-button"],
-  [data-test-id="g1-dynamic-advanced-upsell-button"],
-  [data-test-id="advanced-upsell-button"],
-  [data-test-id="bard-upsell-menu-button"],
-  [data-test-id="bard-g1-dynamic-upsell-menu-button"],
-  [data-test-id="personal-intelligence-button"],
-  [data-test-id="mobile-personal-intelligence-button"],
-  [data-test-id="standalone-faq-button"],
-  [data-test-id="location-about-menu-item"],
-  [data-test-id="location-update-menu-item"],
-  [data-test-id="precise-location-button"],
-  [data-test-id="activity-off-button"],
-  [data-test-id="bard-activity-disabled-button"],
-  [data-test-id="bard-activity-disabled-message"],
-  [data-test-id="email-updates-opt-in-container"],
-  [data-test-id="import-hub-settings-button"],
-  [data-test-id="desktop-gems-manager-settings-button"],
-  [data-test-id="mobile-gems-manager-settings-button"],
-  [data-test-id="desktop-bard-activity-control"],
-  [data-test-id="mobile-bard-activity-control"],
-  [data-test-id="extensions-button"],
-  [data-test-id="extensions-button-disabled"],
-  [data-test-id="desktop-remote-browser-data-button"],
-  [data-test-id="shopping-cart-button"],
-  [data-test-id="toggle-shared-links-button"],
-  [data-test-id="mobile-shared-links-button"],
-  [data-test-id="desktop-async-prompts-control"],
-  [data-test-id="mobile-scheduled-actions-button"],
-  [data-test-id="watermark-button"],
-  [data-test-id="location-menu-button"],
-  [data-test-id="desktop-upgrade-tier2-button"],
-  [data-test-id="mobile-upgrade-tier2-button"],
-  [data-test-id="mobile-upgrade-tier-helium-button"],
-  [data-test-id="desktop-view-subscriptions-button"],
-  [data-test-id="mobile-view-subscriptions-button"],
-  [data-test-id="mobile-open-subscriptions"],
-  [data-test-id="mobile-likeness-button"],
-  [data-test-id="mobile-gemini-spark-settings-button"],
-  [data-test-id="bottomsheet-support-button"],
-  [data-test-id="bottomsheet-privacy-hub-button"],
-  [data-test-id="notebook-lm-button"],
-  [data-test-id="mobile-notebook-lm-button"],
-  [data-test-id="help-menu-item"],
-  [data-test-id="mobile-send-feedback-button"],
-  [data-test-id="mobile-open-for-business"],
-  [data-test-id="mobile-open-about-gemini"],
-  [data-test-id="mobile-open-gemini-app"]
-),
-html:not(.gl-raw-ui) :is(.cdk-overlay-container, bard-sidenav, side-navigation-v2) [data-test-id]:is(
-  [data-test-id="help-button"],
-  [data-test-id="send-feedback-button"]
-),
-html:not(.gl-raw-ui) :is(bard-sidenav, side-navigation-v2) [data-test-id]:is(
-  [data-test-id*="my-stuff"],
-  [data-test-id*="mystuff"],
-  [data-test-id*="activity"],
-  [data-test-id*="gems"],
-  [data-test-id*="bot-list"],
-  [data-test-id*="students"],
-  [data-test-id*="labs"],
-  [data-test-id*="personalize"],
-  [data-test-id*="customize"],
-  [data-test-id*="library"],
-  [data-test-id*="location"],
-  [data-test-id*="new-badge"],
-  [data-test-id="images-side-nav-entry-button"],
-  [data-test-id="videos-side-nav-entry-button"],
-  [data-test-id="learn-side-nav-entry-button"],
-  [data-test-id="your-day-side-nav-entry-button"],
-  [data-test-id="agent-all-tasks-side-nav-entry-button"],
-  [data-test-id="agent-schedules-side-nav-entry-button"],
-  [data-test-id="enterprise-label-collapsed-zero-state"],
-  [data-test-id="side-nav-sparkle-badge"],
-  [data-test-id="help-and-support-button"],
-  [data-test-id="gemini-enterprise-button"],
-  [data-test-id="gemini-developer-button"],
-  [data-test-id="referral-label"]
-),
-html:not(.gl-raw-ui) :is(bard-sidenav, side-navigation-v2, header, top-bar-actions) [data-test-id]:is(
-  [data-test-id*="upsell"],
-  [data-test-id*="upgrade"],
-  [data-test-id*="promo"]
-),
-html:not(.gl-raw-ui) :is(bard-sidenav, side-navigation-v2) a[href]:is(
-  [href*="/mystuff"],
-  [href*="/library"],
-  [href*="/gems"],
-  [href*="/personalize"],
-  [href*="/students"],
-  [href*="/labs"],
-  [href*="/images"],
-  [href*="/videos"],
-  [href*="/code"],
-  [href*="/customize"],
-  [href*="/business"],
-  [href*="/learning"],
-  [href*="myactivity.google.com"],
-  [href*="labs.google"]
-),
-html:not(.gl-raw-ui) :is(bard-sidenav, side-navigation-v2, header, top-bar-actions) a[href*="one.google.com/explore-plan"],
-html:not(.gl-raw-ui) header a[aria-label]:is([aria-label^="Passer à" i], [aria-label^="Upgrade" i]),
-html:not(.gl-raw-ui) header button[aria-label]:is([aria-label^="Passer à" i], [aria-label^="Upgrade" i]),
-html:not(.gl-raw-ui) a[aria-label]:is([aria-label="Applications Google"], [aria-label="Google apps"]),
-html:not(.gl-raw-ui) button[aria-label]:is([aria-label="Applications Google"], [aria-label="Google apps"]) {
-  display: none !important;
-}
-
-/* Zero-FOUC hiding of settings menu dividers (CSS Nesting keeps each leaf bucket-keyed) */
-html:not(.gl-raw-ui) .cdk-overlay-container :is([role="menu"], .mat-mdc-menu-panel, gem-menu):has(
-  [data-test-id="personal-context-button"],
-  [data-test-id="mobile-personal-context-button"],
-  [data-test-id="desktop-usage-metrics-button"],
-  [data-test-id="mobile-usage-metrics-button"],
-  [data-test-id="desktop-theme-menu-button"],
-  [data-test-id="desktop-manage-subscription-button"],
-  [data-test-id="mobile-manage-subscription-button"]
-) {
-  & mat-divider,
-  & .mat-divider,
-  & hr {
+/* GeminiLite Clean UI & 180 Hz Rendering Optimization (strictly scoped to html:not(.gl-raw-ui)) */
+html:not(.gl-raw-ui) {
+  /* 1. Declutter: zero-FOUC hiding of non-essential nav, upsells, menus & disclaimers */
+  & [data-gl-hidden="1"],
+  & my-stuff-side-nav-entry-button,
+  & bot-list-side-nav-entry-button,
+  & gems-list-container,
+  & gems-list-side-nav-entry,
+  & side-nav-activity-button,
+  & keyboard-shortcuts-settings-menu-item,
+  & .settings-upgrade-menu-item,
+  & .desktop-settings-menu.p42-enabled .settings-menu-section-header,
+  & upsell-button,
+  & g1-dynamic-upsell-button,
+  & m10n-button,
+  & referral-button,
+  & .new-badge,
+  & hallucination-disclaimer,
+  & .hallucination-disclaimer,
+  & model-response-disclaimers,
+  & signed-out-disclaimer,
+  & .disclaimer-container,
+  & .bottom-disclaimer,
+  & location-footer,
+  & side-nav-location-footer,
+  & .location-footer,
+  & zero-state-suggestions,
+  & .zero-state-suggestions,
+  & zero-state-banners,
+  & zero-state-disclaimers,
+  & modular-zero-state-sparkle-animation,
+  & intent-card-bar,
+  & intent-chips-block,
+  & prompt-suggestion-card-v2,
+  & discovery-feed-card-block,
+  & server-driven-discovery-banner,
+  & memory-extraction-discovery-banner,
+  & personal-intelligence-banner,
+  & brand-kit-discovery-banner,
+  & gbp-discovery-banner,
+  & student-verification-banner,
+  & .suggestion-chips-container,
+  & .suggestions-container,
+  & #gbwa,
+  & iframe[src*="ogs.google.com"][src*="/widget/app"],
+  & [data-test-id]:is(
+    [data-test-id*="hallucination-disclaimer"],
+    [data-test-id*="zero-state-suggestion"],
+    [data-test-id="new-badge"],
+    [data-test-id="growth-soft-badge"],
+    [data-test-id="soft-badge-dot"],
+    [data-test-id="soft-badge-dot-inline"],
+    [data-test-id="soft-badge-dot-inline-leading"],
+    [data-test-id="get-app-banner"],
+    [data-test-id="llm-history-import-banner"],
+    [data-test-id="pup-user-banner"],
+    [data-test-id="free-edu-data-protection-banner"],
+    [data-test-id="experiment-driven-banner"],
+    [data-test-id="announcement-banner-container"],
+    [data-test-id="internal-environment-banner"],
+    [data-test-id="gbp-discovery-banner-counterfactual"],
+    [data-test-id="signed-out-highly-regulated-disclaimer"],
+    [data-test-id="signed-out-highly-regulated-zero-state-disclaimer"],
+    [data-test-id="empty-disclaimer"],
+    [data-test-id="try-bard-advanced-button"],
+    [data-test-id="g1-dynamic-advanced-upsell-button"],
+    [data-test-id="advanced-upsell-button"],
+    [data-test-id="bard-upsell-menu-button"],
+    [data-test-id="bard-g1-dynamic-upsell-menu-button"],
+    [data-test-id="personal-intelligence-button"],
+    [data-test-id="mobile-personal-intelligence-button"],
+    [data-test-id="standalone-faq-button"],
+    [data-test-id="location-about-menu-item"],
+    [data-test-id="location-update-menu-item"],
+    [data-test-id="precise-location-button"],
+    [data-test-id="activity-off-button"],
+    [data-test-id="bard-activity-disabled-button"],
+    [data-test-id="bard-activity-disabled-message"],
+    [data-test-id="email-updates-opt-in-container"],
+    [data-test-id="import-hub-settings-button"],
+    [data-test-id="desktop-gems-manager-settings-button"],
+    [data-test-id="mobile-gems-manager-settings-button"],
+    [data-test-id="desktop-bard-activity-control"],
+    [data-test-id="mobile-bard-activity-control"],
+    [data-test-id="extensions-button"],
+    [data-test-id="extensions-button-disabled"],
+    [data-test-id="desktop-remote-browser-data-button"],
+    [data-test-id="shopping-cart-button"],
+    [data-test-id="toggle-shared-links-button"],
+    [data-test-id="mobile-shared-links-button"],
+    [data-test-id="desktop-async-prompts-control"],
+    [data-test-id="mobile-scheduled-actions-button"],
+    [data-test-id="watermark-button"],
+    [data-test-id="location-menu-button"],
+    [data-test-id="desktop-upgrade-tier2-button"],
+    [data-test-id="mobile-upgrade-tier2-button"],
+    [data-test-id="mobile-upgrade-tier-helium-button"],
+    [data-test-id="desktop-view-subscriptions-button"],
+    [data-test-id="mobile-view-subscriptions-button"],
+    [data-test-id="mobile-open-subscriptions"],
+    [data-test-id="mobile-likeness-button"],
+    [data-test-id="mobile-gemini-spark-settings-button"],
+    [data-test-id="bottomsheet-support-button"],
+    [data-test-id="bottomsheet-privacy-hub-button"],
+    [data-test-id="notebook-lm-button"],
+    [data-test-id="mobile-notebook-lm-button"],
+    [data-test-id="help-menu-item"],
+    [data-test-id="mobile-send-feedback-button"],
+    [data-test-id="mobile-open-for-business"],
+    [data-test-id="mobile-open-about-gemini"],
+    [data-test-id="mobile-open-gemini-app"]
+  ),
+  & :is(.cdk-overlay-container, bard-sidenav, side-navigation-v2) [data-test-id]:is([data-test-id="help-button"], [data-test-id="send-feedback-button"]),
+  & :is(bard-sidenav, side-navigation-v2) [data-test-id]:is(
+    [data-test-id*="my-stuff"],
+    [data-test-id*="mystuff"],
+    [data-test-id*="activity"],
+    [data-test-id*="gems"],
+    [data-test-id*="bot-list"],
+    [data-test-id*="students"],
+    [data-test-id*="labs"],
+    [data-test-id*="personalize"],
+    [data-test-id*="customize"],
+    [data-test-id*="library"],
+    [data-test-id*="location"],
+    [data-test-id*="new-badge"],
+    [data-test-id="images-side-nav-entry-button"],
+    [data-test-id="videos-side-nav-entry-button"],
+    [data-test-id="learn-side-nav-entry-button"],
+    [data-test-id="your-day-side-nav-entry-button"],
+    [data-test-id="agent-all-tasks-side-nav-entry-button"],
+    [data-test-id="agent-schedules-side-nav-entry-button"],
+    [data-test-id="enterprise-label-collapsed-zero-state"],
+    [data-test-id="side-nav-sparkle-badge"],
+    [data-test-id="help-and-support-button"],
+    [data-test-id="gemini-enterprise-button"],
+    [data-test-id="gemini-developer-button"],
+    [data-test-id="referral-label"]
+  ),
+  & :is(bard-sidenav, side-navigation-v2, header, top-bar-actions) [data-test-id]:is([data-test-id*="upsell"], [data-test-id*="upgrade"], [data-test-id*="promo"]),
+  & :is(bard-sidenav, side-navigation-v2) a[href]:is(
+    [href*="/mystuff"], [href*="/library"], [href*="/gems"], [href*="/personalize"],
+    [href*="/students"], [href*="/labs"], [href*="/images"], [href*="/videos"],
+    [href*="/code"], [href*="/customize"], [href*="/business"], [href*="/learning"],
+    [href*="myactivity.google.com"], [href*="labs.google"]
+  ),
+  & :is(bard-sidenav, side-navigation-v2, header, top-bar-actions) a[href*="one.google.com/explore-plan"],
+  & header :is(a, button)[aria-label]:is([aria-label^="Passer à" i], [aria-label^="Upgrade" i]),
+  & :is(a, button)[aria-label]:is([aria-label="Applications Google"], [aria-label="Google apps"]),
+  & :is(bard-sidenav, side-navigation-v2) :is(gem-nav-list-item, side-nav-entry-button, side-nav-action-button, .side-nav-entry-container):has(
+    a[href]:is(
+      [href*="/mystuff"], [href*="/library"], [href*="/gems"], [href*="/personalize"],
+      [href*="/students"], [href*="/labs"], [href*="/images"], [href*="/videos"],
+      [href*="/code"], [href*="/customize"], [href*="/business"], [href*="/learning"],
+      [href*="myactivity.google.com"], [href*="labs.google"]
+    ),
+    [data-test-id]:is(
+      [data-test-id="images-side-nav-entry-button"], [data-test-id="videos-side-nav-entry-button"],
+      [data-test-id="learn-side-nav-entry-button"], [data-test-id="gems-side-nav-entry-button"],
+      [data-test-id="my-stuff-side-nav-entry-button"], [data-test-id="library-side-nav-entry-button"],
+      [data-test-id="your-day-side-nav-entry-button"], [data-test-id="agent-all-tasks-side-nav-entry-button"],
+      [data-test-id="agent-schedules-side-nav-entry-button"], [data-test-id="help-and-support-button"],
+      [data-test-id="help-button"], [data-test-id="send-feedback-button"],
+      [data-test-id="my-activity-button"], [data-test-id="gemini-enterprise-button"],
+      [data-test-id="gemini-developer-button"]
+    )
+  ) {
     display: none !important;
   }
-}
 
-/* Zero-FOUC hiding of sidenav wrapper rows whose inner link/button is hidden */
-html:not(.gl-raw-ui) :is(bard-sidenav, side-navigation-v2) gem-nav-list-item:has(
-  a[href]:is([href*="/mystuff"], [href*="/library"], [href*="/gems"], [href*="/personalize"], [href*="/students"], [href*="/labs"], [href*="/images"], [href*="/videos"], [href*="/code"], [href*="/customize"], [href*="/business"], [href*="/learning"], [href*="myactivity.google.com"], [href*="labs.google"]),
-  [data-test-id]:is([data-test-id="images-side-nav-entry-button"], [data-test-id="videos-side-nav-entry-button"], [data-test-id="learn-side-nav-entry-button"], [data-test-id="gems-side-nav-entry-button"], [data-test-id="my-stuff-side-nav-entry-button"], [data-test-id="library-side-nav-entry-button"], [data-test-id="your-day-side-nav-entry-button"], [data-test-id="agent-all-tasks-side-nav-entry-button"], [data-test-id="agent-schedules-side-nav-entry-button"], [data-test-id="help-and-support-button"], [data-test-id="help-button"], [data-test-id="send-feedback-button"], [data-test-id="my-activity-button"], [data-test-id="gemini-enterprise-button"], [data-test-id="gemini-developer-button"])
-),
-html:not(.gl-raw-ui) :is(bard-sidenav, side-navigation-v2) side-nav-entry-button:has(
-  a[href]:is([href*="/mystuff"], [href*="/library"], [href*="/gems"], [href*="/personalize"], [href*="/students"], [href*="/labs"], [href*="/images"], [href*="/videos"], [href*="/code"], [href*="/customize"], [href*="/business"], [href*="/learning"], [href*="myactivity.google.com"], [href*="labs.google"]),
-  [data-test-id]:is([data-test-id="images-side-nav-entry-button"], [data-test-id="videos-side-nav-entry-button"], [data-test-id="learn-side-nav-entry-button"], [data-test-id="gems-side-nav-entry-button"], [data-test-id="my-stuff-side-nav-entry-button"], [data-test-id="library-side-nav-entry-button"], [data-test-id="your-day-side-nav-entry-button"], [data-test-id="agent-all-tasks-side-nav-entry-button"], [data-test-id="agent-schedules-side-nav-entry-button"], [data-test-id="help-and-support-button"], [data-test-id="help-button"], [data-test-id="send-feedback-button"], [data-test-id="my-activity-button"], [data-test-id="gemini-enterprise-button"], [data-test-id="gemini-developer-button"])
-),
-html:not(.gl-raw-ui) :is(bard-sidenav, side-navigation-v2) side-nav-action-button:has(
-  a[href]:is([href*="/mystuff"], [href*="/library"], [href*="/gems"], [href*="/personalize"], [href*="/students"], [href*="/labs"], [href*="/images"], [href*="/videos"], [href*="/code"], [href*="/customize"], [href*="/business"], [href*="/learning"], [href*="myactivity.google.com"], [href*="labs.google"]),
-  [data-test-id]:is([data-test-id="images-side-nav-entry-button"], [data-test-id="videos-side-nav-entry-button"], [data-test-id="learn-side-nav-entry-button"], [data-test-id="gems-side-nav-entry-button"], [data-test-id="my-stuff-side-nav-entry-button"], [data-test-id="library-side-nav-entry-button"], [data-test-id="your-day-side-nav-entry-button"], [data-test-id="agent-all-tasks-side-nav-entry-button"], [data-test-id="agent-schedules-side-nav-entry-button"], [data-test-id="help-and-support-button"], [data-test-id="help-button"], [data-test-id="send-feedback-button"], [data-test-id="my-activity-button"], [data-test-id="gemini-enterprise-button"], [data-test-id="gemini-developer-button"])
-),
-html:not(.gl-raw-ui) :is(bard-sidenav, side-navigation-v2) .side-nav-entry-container:has(
-  a[href]:is([href*="/mystuff"], [href*="/library"], [href*="/gems"], [href*="/personalize"], [href*="/students"], [href*="/labs"], [href*="/images"], [href*="/videos"], [href*="/code"], [href*="/customize"], [href*="/business"], [href*="/learning"], [href*="myactivity.google.com"], [href*="labs.google"]),
-  [data-test-id]:is([data-test-id="images-side-nav-entry-button"], [data-test-id="videos-side-nav-entry-button"], [data-test-id="learn-side-nav-entry-button"], [data-test-id="gems-side-nav-entry-button"], [data-test-id="my-stuff-side-nav-entry-button"], [data-test-id="library-side-nav-entry-button"], [data-test-id="your-day-side-nav-entry-button"], [data-test-id="agent-all-tasks-side-nav-entry-button"], [data-test-id="agent-schedules-side-nav-entry-button"], [data-test-id="help-and-support-button"], [data-test-id="help-button"], [data-test-id="send-feedback-button"], [data-test-id="my-activity-button"], [data-test-id="gemini-enterprise-button"], [data-test-id="gemini-developer-button"])
-) {
-  display: none !important;
-}
+  & .cdk-overlay-container :is([role="menu"], .mat-mdc-menu-panel, gem-menu):has(
+    [data-test-id="personal-context-button"],
+    [data-test-id="mobile-personal-context-button"],
+    [data-test-id="desktop-usage-metrics-button"],
+    [data-test-id="mobile-usage-metrics-button"],
+    [data-test-id="desktop-theme-menu-button"],
+    [data-test-id="desktop-manage-subscription-button"],
+    [data-test-id="mobile-manage-subscription-button"]
+  ) :is(mat-divider, .mat-divider, hr) {
+    display: none !important;
+  }
 
-/* 2. Heavy GPU effects: background blobs, Perlin blurs, glows & 100px input blur */
-html:not(.gl-raw-ui) .nl-blob,
-html:not(.gl-raw-ui) .nl-bg-blob,
-html:not(.gl-raw-ui) .nl-fg-blob,
-html:not(.gl-raw-ui) .perlin-bg,
-html:not(.gl-raw-ui) .gradient-strip,
-html:not(.gl-raw-ui) .lm-glow,
-html:not(.gl-raw-ui) .background-glow,
-html:not(.gl-raw-ui) .animated-background,
-html:not(.gl-raw-ui) input-gradient.input-gradient-overlay::after,
-html:not(.gl-raw-ui) .input-gradient.input-gradient-overlay::after,
-html:not(.gl-raw-ui) .tarot-spread-container::before {
-  display: none !important;
-  animation: none !important;
-  filter: none !important;
-}
+  /* 2. Heavy GPU effects: background blobs, Perlin blurs, glows & 100px input blur */
+  & .nl-blob, & .nl-bg-blob, & .nl-fg-blob, & .perlin-bg, & .gradient-strip,
+  & .lm-glow, & .background-glow, & .animated-background,
+  & input-gradient.input-gradient-overlay::after,
+  & .input-gradient.input-gradient-overlay::after,
+  & .tarot-spread-container::before {
+    display: none !important;
+    animation: none !important;
+    filter: none !important;
+  }
 
-html:not(.gl-raw-ui) .nl-fg-layer {
-  mix-blend-mode: normal !important;
-}
+  & .nl-fg-layer { mix-blend-mode: normal !important; }
 
-html:not(.gl-raw-ui) .deep-zoom-opt-in-container.loading-animation::before,
-html:not(.gl-raw-ui) .mini-app-opt-in-container.loading-animation::before,
-html:not(.gl-raw-ui) .iframe-components-container.loading-animation .iframe-container::before {
-  animation: none !important;
-  filter: none !important;
-}
+  & .deep-zoom-opt-in-container.loading-animation::before,
+  & .mini-app-opt-in-container.loading-animation::before,
+  & .iframe-components-container.loading-animation .iframe-container::before {
+    animation: none !important;
+    filter: none !important;
+  }
 
-/* 3. Backdrop-filter blurs, flat menus & opaque Dark/Light contrast */
-html:not(.gl-raw-ui) .glass-theme,
-html:not(.gl-raw-ui) .glass-menu,
-html:not(.gl-raw-ui) .glass-menu .submenu-container > gem-menu,
-html:not(.gl-raw-ui) .glass-menu.cdk-overlay-pane > div:not(.submenu-scrim),
-html:not(.gl-raw-ui) .glass-menu.cdk-overlay-pane > gem-menu,
-html:not(.gl-raw-ui) .glass-menu.cdk-overlay-pane > [role="menu"],
-html:not(.gl-raw-ui) .glass-menu.cdk-overlay-pane > [role="listbox"],
-html:not(.gl-raw-ui) .glass-menu.cdk-overlay-pane > [role="dialog"],
-html:not(.gl-raw-ui) .glass-menu.mat-mdc-menu-panel,
-html:not(.gl-raw-ui) .lm-enabled.gem-button-type-translucent,
-html:not(.gl-raw-ui) .lm-enabled.gem-button-type-translucent a,
-html:not(.gl-raw-ui) .lm-enabled.gem-button-type-translucent button,
-html:not(.gl-raw-ui) .lm-enabled:not(.embedded-chat) .scroll-gradient,
-html:not(.gl-raw-ui) .lm-enabled .base-video-player-icon,
-html:not(.gl-raw-ui) .lm-enabled .deal-badge,
-html:not(.gl-raw-ui) .has-aspect-ratio-matched-generated-images carousel .chevron-button,
-html:not(.gl-raw-ui) .has-aspect-ratio-matched-generated-images carousel::before,
-html:not(.gl-raw-ui) .has-aspect-ratio-matched-generated-images carousel::after,
-html:not(.gl-raw-ui) .captions-button,
-html:not(.gl-raw-ui) .download-button,
-html:not(.gl-raw-ui) .share-button,
-html:not(.gl-raw-ui) .mute-button,
-html:not(.gl-raw-ui) .play-pause-button,
-html:not(.gl-raw-ui) .luminous .time,
-html:not(.gl-raw-ui) .selection-button-container .visual-button,
-html:not(.gl-raw-ui) .base-video-timestamp-badge,
-html:not(.gl-raw-ui) .bg-image-attribution,
-html:not(.gl-raw-ui) .image-attribution,
-html:not(.gl-raw-ui) .ec-hover-card,
-html:not(.gl-raw-ui) .deep-zoom-lightbox-content .floating-chat-overlay .floating-chat-fab,
-html:not(.gl-raw-ui) .did-you-know-card,
-html:not(.gl-raw-ui) .ssh-card-container,
-html:not(.gl-raw-ui) .world-card-content-backdrop,
-html:not(.gl-raw-ui) .world-card-step-inside,
-html:not(.gl-raw-ui) .world-card-expand,
-html:not(.gl-raw-ui) .nudge-scrim,
-html:not(.gl-raw-ui) .image-badge,
-html:not(.gl-raw-ui) .genui-sandbox-loading-mask,
-html:not(.gl-raw-ui) .gem-tooltip.lightbox-glass-tooltip .mat-mdc-tooltip-surface,
-html:not(.gl-raw-ui) .blur-bg,
-html:not(.gl-raw-ui) .overlay-container,
-html:not(.gl-raw-ui) .image-expansion-dialog-backdrop,
-html:not(.gl-raw-ui) .shopping-sheet-modal-backdrop,
-html:not(.gl-raw-ui) .video-trimmer-dialog-backdrop {
-  --glass-menu-backdrop-filter: none !important;
-  backdrop-filter: none !important;
-  -webkit-backdrop-filter: none !important;
-}
+  /* 3. Backdrop-filter blurs, flat menus & opaque Dark/Light contrast */
+  & .glass-theme,
+  & .glass-menu,
+  & .glass-menu .submenu-container > gem-menu,
+  & .glass-menu.cdk-overlay-pane > div:not(.submenu-scrim),
+  & .glass-menu.cdk-overlay-pane > gem-menu,
+  & .glass-menu.cdk-overlay-pane > :is([role="menu"], [role="listbox"], [role="dialog"]),
+  & .glass-menu.mat-mdc-menu-panel,
+  & .lm-enabled.gem-button-type-translucent,
+  & .lm-enabled.gem-button-type-translucent :is(a, button),
+  & .lm-enabled:not(.embedded-chat) .scroll-gradient,
+  & .lm-enabled :is(.base-video-player-icon, .deal-badge),
+  & .has-aspect-ratio-matched-generated-images carousel .chevron-button,
+  & .has-aspect-ratio-matched-generated-images carousel::before,
+  & .has-aspect-ratio-matched-generated-images carousel::after,
+  & .captions-button, & .download-button, & .share-button, & .mute-button, & .play-pause-button,
+  & .luminous .time,
+  & .selection-button-container .visual-button,
+  & .base-video-timestamp-badge, & .bg-image-attribution, & .image-attribution,
+  & .ec-hover-card,
+  & .deep-zoom-lightbox-content .floating-chat-overlay .floating-chat-fab,
+  & .did-you-know-card, & .ssh-card-container,
+  & .world-card-content-backdrop, & .world-card-step-inside, & .world-card-expand,
+  & .nudge-scrim, & .image-badge, & .genui-sandbox-loading-mask,
+  & .gem-tooltip.lightbox-glass-tooltip .mat-mdc-tooltip-surface,
+  & .blur-bg, & .overlay-container,
+  & .image-expansion-dialog-backdrop, & .shopping-sheet-modal-backdrop, & .video-trimmer-dialog-backdrop {
+    --glass-menu-backdrop-filter: none !important;
+    backdrop-filter: none !important;
+    -webkit-backdrop-filter: none !important;
+  }
 
-/* Restore opaque surface tokens clobbered by .glass-menu (16% white in Dark, 8%/61% in Light) */
-html:not(.gl-raw-ui).dark-theme .glass-menu,
-html:not(.gl-raw-ui) .dark-theme .glass-menu {
-  --gl-opaque-surface: var(--bard-color-sidenav-background-desktop, var(--mat-sys-surface-container, #1e1f20));
-}
+  &.dark-theme .glass-menu,
+  & .dark-theme .glass-menu {
+    --gl-opaque-surface: var(--bard-color-sidenav-background-desktop, var(--mat-sys-surface-container, #1e1f20));
+  }
 
-html:not(.gl-raw-ui).light-theme .glass-menu,
-html:not(.gl-raw-ui) .light-theme .glass-menu {
-  --gl-opaque-surface: var(--bard-color-sidenav-background-desktop, var(--mat-sys-surface-container, #f0f4f9));
-}
+  &.light-theme .glass-menu,
+  & .light-theme .glass-menu {
+    --gl-opaque-surface: var(--bard-color-sidenav-background-desktop, var(--mat-sys-surface-container, #f0f4f9));
+  }
 
-html:not(.gl-raw-ui) .glass-menu {
-  --gem-sys-color--surface: var(--gl-opaque-surface, var(--bard-color-sidenav-background-desktop, var(--mat-sys-surface-container))) !important;
-  --gem-sys-color--surface-container: var(--gl-opaque-surface, var(--bard-color-sidenav-background-desktop, var(--mat-sys-surface-container))) !important;
-  --gem-sys-color--surface-container-high: var(--gl-opaque-surface, var(--bard-color-sidenav-background-desktop, var(--mat-sys-surface-container))) !important;
-  --mat-menu-container-color: var(--gl-opaque-surface, var(--bard-color-sidenav-background-desktop, var(--mat-sys-surface-container))) !important;
-}
+  & .glass-menu {
+    --gl-bg: var(--gl-opaque-surface, var(--bard-color-sidenav-background-desktop, var(--mat-sys-surface-container)));
+    --gem-sys-color--surface: var(--gl-bg) !important;
+    --gem-sys-color--surface-container: var(--gl-bg) !important;
+    --gem-sys-color--surface-container-high: var(--gl-bg) !important;
+    --mat-menu-container-color: var(--gl-bg) !important;
+  }
 
-html:not(.gl-raw-ui) .glass-menu.mat-mdc-menu-panel,
-html:not(.gl-raw-ui) .glass-menu .submenu-container > gem-menu,
-html:not(.gl-raw-ui) .glass-menu.cdk-overlay-pane > div:not(.submenu-scrim),
-html:not(.gl-raw-ui) .glass-menu.cdk-overlay-pane > gem-menu,
-html:not(.gl-raw-ui) .glass-menu.cdk-overlay-pane > [role="menu"] {
-  background-color: var(--gl-opaque-surface, var(--bard-color-sidenav-background-desktop, var(--mat-sys-surface-container))) !important;
-}
+  & .glass-menu.mat-mdc-menu-panel,
+  & .glass-menu .submenu-container > gem-menu,
+  & .glass-menu.cdk-overlay-pane > div:not(.submenu-scrim),
+  & .glass-menu.cdk-overlay-pane > gem-menu,
+  & .glass-menu.cdk-overlay-pane > [role="menu"] {
+    background-color: var(--gl-bg) !important;
+  }
 
-/* Preserve contrast on translucent buttons & media overlay controls once blur is removed */
-html:not(.gl-raw-ui) .lm-enabled.gem-button-type-translucent {
-  background-color: color(from var(--lumi-sys-color--surface-bright, var(--gem-sys-color--surface-container)) srgb r g b / 0.85) !important;
-}
+  & .lm-enabled.gem-button-type-translucent {
+    background-color: color(from var(--lumi-sys-color--surface-bright, var(--gem-sys-color--surface-container)) srgb r g b / 0.85) !important;
+  }
 
-html:not(.gl-raw-ui) .captions-button,
-html:not(.gl-raw-ui) .download-button,
-html:not(.gl-raw-ui) .share-button,
-html:not(.gl-raw-ui) .mute-button,
-html:not(.gl-raw-ui) .play-pause-button {
-  background-color: color(from var(--gem-sys-color--scrim, #000) srgb r g b / 0.82) !important;
-}
+  & .captions-button, & .download-button, & .share-button, & .mute-button, & .play-pause-button {
+    background-color: color(from var(--gem-sys-color--scrim, #000) srgb r g b / 0.82) !important;
+  }
 
-/* Flat menus & input pill outline (no multi-layer shadow rasterization, zero double border) */
-html:not(.gl-raw-ui) .mat-mdc-menu-panel,
-html:not(.gl-raw-ui) gem-menu,
-html:not(.gl-raw-ui) .glass-menu .submenu-container > gem-menu,
-html:not(.gl-raw-ui) .glass-menu.cdk-overlay-pane > div:not(.submenu-scrim),
-html:not(.gl-raw-ui) .glass-menu.cdk-overlay-pane > gem-menu,
-html:not(.gl-raw-ui) input-area-v2 {
-  box-shadow: none !important;
-  border: 1px solid var(--gem-sys-color--outline-variant, rgba(128, 128, 128, 0.22)) !important;
-}
+  & .mat-mdc-menu-panel,
+  & gem-menu,
+  & .glass-menu .submenu-container > gem-menu,
+  & .glass-menu.cdk-overlay-pane > div:not(.submenu-scrim),
+  & .glass-menu.cdk-overlay-pane > gem-menu,
+  & input-area-v2 {
+    box-shadow: none !important;
+    border: 1px solid var(--gem-sys-color--outline-variant, rgba(128, 128, 128, 0.22)) !important;
+  }
 
-/* 4. 180 Hz reactivity: layout-thrashing transitions, ripples, delays & shimmers */
-html:not(.gl-raw-ui) .chat-container,
-html:not(.gl-raw-ui) .send-button-container,
-html:not(.gl-raw-ui) input-area-v2,
-html:not(.gl-raw-ui) model-response-content,
-html:not(.gl-raw-ui) .modular-zero-state-container,
-html:not(.gl-raw-ui) .assistant-messages-primary-container,
-html:not(.gl-raw-ui) .response-footer,
-html:not(.gl-raw-ui) .lm-input-redesign.animate-height-collapse,
-html:not(.gl-raw-ui) .text-input-field_textarea-inner,
-html:not(.gl-raw-ui) .text-input-field_textarea-wrapper.fullscreen,
-html:not(.gl-raw-ui) .text-input-field_textarea-wrapper.pre-fullscreen,
-html:not(.gl-raw-ui) .processing-state_container,
-html:not(.gl-raw-ui) .processing-state_row,
-html:not(.gl-raw-ui) .processing-state-container-content-wrapper,
-html:not(.gl-raw-ui) .thought-content-cap,
-html:not(.gl-raw-ui) .expandable-section-content,
-html:not(.gl-raw-ui) .mat-mdc-button-persistent-ripple::before,
-html:not(.gl-raw-ui) .mdc-button__ripple::before,
-html:not(.gl-raw-ui) .mdc-icon-button__ripple::before,
-html:not(.gl-raw-ui) .mat-mdc-focus-indicator {
-  transition: none !important;
-}
+  /* 4. 180 Hz reactivity: layout-thrashing transitions, ripples, delays & shimmers */
+  & .chat-container, & .send-button-container, & input-area-v2, & model-response-content,
+  & .modular-zero-state-container, & .assistant-messages-primary-container, & .response-footer,
+  & .lm-input-redesign.animate-height-collapse, & .text-input-field_textarea-inner,
+  & .text-input-field_textarea-wrapper.fullscreen, & .text-input-field_textarea-wrapper.pre-fullscreen,
+  & .processing-state_container, & .processing-state_row, & .processing-state-container-content-wrapper,
+  & .thought-content-cap, & .expandable-section-content,
+  & .mat-mdc-button-persistent-ripple::before, & .mdc-button__ripple::before,
+  & .mdc-icon-button__ripple::before, & .mat-mdc-focus-indicator {
+    transition: none !important;
+  }
 
-/* Instant 1ms transitions where Angular/Gemini listens to transitionend (avoids 500ms fallback stall) */
-html:not(.gl-raw-ui) .cdk-overlay-backdrop,
-html:not(.gl-raw-ui) .user-query-container .query-text.query-text-animated,
-html:not(.gl-raw-ui) .mat-expansion-panel-content-wrapper,
-html:not(.gl-raw-ui) .mat-expansion-panel-header,
-html:not(.gl-raw-ui) .mat-mdc-tab-body-wrapper {
-  transition-duration: 1ms !important;
-  transition-delay: 0ms !important;
-}
+  & .cdk-overlay-backdrop,
+  & .user-query-container .query-text.query-text-animated,
+  & .mat-expansion-panel-content-wrapper,
+  & .mat-expansion-panel-header,
+  & .mat-mdc-tab-body-wrapper {
+    transition-duration: 1ms !important;
+    transition-delay: 0ms !important;
+  }
 
-html:not(.gl-raw-ui) .mat-ripple-element {
-  display: none !important;
-  animation: none !important;
-  transition: none !important;
-}
+  & .mat-ripple-element {
+    display: none !important;
+    animation: none !important;
+    transition: none !important;
+  }
 
-/* Instant menu open/close while still firing animationend (_mat-menu-enter/_mat-menu-exit)
-   so Angular Material clears its overlay immediately instead of waiting on the 200ms fallback timer. */
-html:not(.gl-raw-ui) .mat-mdc-menu-panel {
-  animation-duration: 1ms !important;
-  animation-delay: 0ms !important;
-}
+  & .mat-mdc-menu-panel {
+    animation-duration: 1ms !important;
+    animation-delay: 0ms !important;
+  }
 
-/* Instant sidebar first paint (removes 300ms slide-in & 150ms fade-in onload animations) */
-html:not(.gl-raw-ui) bard-sidenav:not(.disable-onload-animations),
-html:not(.gl-raw-ui) .sidenav-with-history-container:not(.collapsed):not(.disable-onload-animations) .chat-history-list,
-html:not(.gl-raw-ui) .sidenav-with-history-container:not(.collapsed):not(.disable-onload-animations) bot-list,
-html:not(.gl-raw-ui) .sidenav-with-history-container:not(.collapsed):not(.disable-onload-animations) mat-action-list {
-  animation: none !important;
-  opacity: 1 !important;
-  transform: none !important;
-}
+  & bard-sidenav:not(.disable-onload-animations),
+  & .sidenav-with-history-container:not(.collapsed):not(.disable-onload-animations) :is(.chat-history-list, bot-list, mat-action-list) {
+    animation: none !important;
+    opacity: 1 !important;
+    transform: none !important;
+  }
 
-html:not(.gl-raw-ui) .thinking-container .animated-content,
-html:not(.gl-raw-ui) .show-text-animation .animated-content,
-html:not(.gl-raw-ui) .gpi-static-text-loader-container .animated-content,
-html:not(.gl-raw-ui) .banner-container,
-html:not(.gl-raw-ui) .left-column:has(> [lottie-animation]) + .mid-column {
-  animation: none !important;
-  -webkit-mask-image: none !important;
-  mask-image: none !important;
-}
+  & .thinking-container .animated-content,
+  & .show-text-animation .animated-content,
+  & .gpi-static-text-loader-container .animated-content,
+  & .banner-container,
+  & .left-column:has(> [lottie-animation]) + .mid-column {
+    animation: none !important;
+    -webkit-mask-image: none !important;
+    mask-image: none !important;
+  }
 
-html:not(.gl-raw-ui) .input-area-switch.periodic-charging {
-  background-image: none !important;
-  animation: none !important;
-}
+  & .input-area-switch.periodic-charging {
+    background-image: none !important;
+    animation: none !important;
+  }
 
-html:not(.gl-raw-ui) .gem-shimmer-active::before,
-html:not(.gl-raw-ui) .turn-navigation-skeleton-shimmer,
-html:not(.gl-raw-ui) .turn-navigation-loaded-fade-in,
-html:not(.gl-raw-ui) .ghost-line,
-html:not(.gl-raw-ui) .ghost-bar,
-html:not(.gl-raw-ui) .island-skeleton-bar,
-html:not(.gl-raw-ui) .svg-preview.loading,
-html:not(.gl-raw-ui) .animated-line-inner,
-html:not(.gl-raw-ui) .pending-conversation-animation,
-html:not(.gl-raw-ui) .placeholder.loading,
-html:not(.gl-raw-ui) .card-option-item.loading {
-  animation: none !important;
-}
+  & .gem-shimmer-active::before,
+  & .turn-navigation-skeleton-shimmer, & .turn-navigation-loaded-fade-in,
+  & .ghost-line, & .ghost-bar, & .island-skeleton-bar,
+  & .svg-preview.loading, & .animated-line-inner, & .pending-conversation-animation,
+  & .placeholder.loading, & .card-option-item.loading {
+    animation: none !important;
+  }
 
-/* 5. Native 180 Hz sidebar smoothness (preserves Gemini's choreographed 300ms animation),
-   shadow removal, VRAM hygiene, scroll isolation & targeted containment. */
-html:not(.gl-raw-ui) bard-sidenav,
-html:not(.gl-raw-ui) .sidenav-with-history-container,
-html:not(.gl-raw-ui) .full-width-input,
-html:not(.gl-raw-ui) .input-box-shadow,
-html:not(.gl-raw-ui) .lm-input-redesign {
-  box-shadow: none !important;
-}
+  /* 5. Shadow removal, VRAM hygiene, scroll isolation & targeted containment */
+  & bard-sidenav, & .sidenav-with-history-container, & .full-width-input, & .input-box-shadow, & .lm-input-redesign {
+    box-shadow: none !important;
+  }
 
-/* Drop idle compositor-layer promotion on Material form controls; keep single GPU layer on .chat-history */
-html:not(.gl-raw-ui) .mdc-text-field,
-html:not(.gl-raw-ui) .mdc-floating-label,
-html:not(.gl-raw-ui) .mat-mdc-radio-button .mdc-radio,
-html:not(.gl-raw-ui) .mat-mdc-list-option .mdc-radio,
-html:not(.gl-raw-ui) .circle-group {
-  will-change: auto !important;
-}
+  & .mdc-text-field, & .mdc-floating-label,
+  & .mat-mdc-radio-button .mdc-radio, & .mat-mdc-list-option .mdc-radio, & .circle-group {
+    will-change: auto !important;
+  }
 
-html:not(.gl-raw-ui) .sidenav-with-history-container .chat-history {
-  will-change: opacity;
-}
+  & .sidenav-with-history-container .chat-history { will-change: opacity; }
 
-html:not(.gl-raw-ui) infinite-scroller,
-html:not(.gl-raw-ui) .sidenav-with-history-container .chat-history,
-html:not(.gl-raw-ui) .chat-container,
-html:not(.gl-raw-ui) bard-sidenav-content {
-  overscroll-behavior: contain;
-}
+  & infinite-scroller, & .sidenav-with-history-container .chat-history, & .chat-container, & bard-sidenav-content {
+    overscroll-behavior: contain;
+  }
 
-html:not(.gl-raw-ui) bard-sidenav,
-html:not(.gl-raw-ui) .sidenav-with-history-container,
-html:not(.gl-raw-ui) .sidenav-with-history-container .chat-history,
-html:not(.gl-raw-ui) infinite-scroller,
-html:not(.gl-raw-ui) gem-nav-list-item,
-html:not(.gl-raw-ui) code-block,
-html:not(.gl-raw-ui) :is(model-response, message-content) pre,
-html:not(.gl-raw-ui) :is(model-response, message-content) table {
-  contain: layout style;
-}
+  & bard-sidenav, & .sidenav-with-history-container, & .sidenav-with-history-container .chat-history,
+  & infinite-scroller, & gem-nav-list-item, & code-block,
+  & :is(model-response, message-content) pre, & :is(model-response, message-content) table {
+    contain: layout style;
+  }
 
-html:not(.gl-raw-ui) bard-sidenav-content,
-html:not(.gl-raw-ui) model-response,
-html:not(.gl-raw-ui) user-query {
-  contain: style;
+  & bard-sidenav-content, & model-response, & user-query { contain: style; }
 }

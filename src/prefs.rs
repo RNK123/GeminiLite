@@ -24,26 +24,16 @@ pub fn prepare_isolated_profile(profile_dir: &Path) {
     match fs::read(&prefs_path) {
         Ok(content) => {
             if let PatchOutcome::Patched(updated) = patch_preferences_bytes(&content) {
-                let _ = write_atomic(&prefs_path, &updated);
+                let _ = crate::write_atomic(&prefs_path, &updated);
             }
         }
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
             if fs::create_dir_all(&default_dir).is_ok() {
-                let _ = write_atomic(&prefs_path, INITIAL_PREFERENCES);
+                let _ = crate::write_atomic(&prefs_path, INITIAL_PREFERENCES);
             }
         }
         Err(_) => {}
     }
-}
-
-fn write_atomic(target: &Path, content: &[u8]) -> std::io::Result<()> {
-    let tmp = target.with_extension(format!("gl.{}.tmp", std::process::id()));
-    fs::write(&tmp, content)?;
-    if let Err(err) = fs::rename(&tmp, target) {
-        let _ = fs::remove_file(&tmp);
-        return Err(err);
-    }
-    Ok(())
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -59,40 +49,22 @@ struct ObjSpan {
     empty: bool,
 }
 
-#[derive(Default)]
-struct UblockInfo {
-    span: Option<ObjSpan>,
-    invalid_type: bool,
-    state: Option<(usize, usize)>,
-    disable_reasons: Option<(usize, usize)>,
-    preferences: Option<(usize, usize)>,
+#[derive(Default, Clone, Copy)]
+enum ObjState {
+    #[default]
+    Missing,
+    Invalid,
+    Found(ObjSpan),
 }
 
-#[derive(Default)]
-struct SettingsInfo {
-    span: Option<ObjSpan>,
-    invalid_type: bool,
-    ublock: UblockInfo,
-}
-
-#[derive(Default)]
-struct ExtensionsInfo {
-    span: Option<ObjSpan>,
-    invalid_type: bool,
-    settings: SettingsInfo,
-}
-
-#[derive(Default)]
-struct NetInfo {
-    span: Option<ObjSpan>,
-    invalid_type: bool,
-    network_prediction_options: Option<(usize, usize)>,
-}
-
-struct RootScan {
+struct Scan {
     root: ObjSpan,
-    extensions: ExtensionsInfo,
-    net: NetInfo,
+    extensions: ObjState,
+    settings: ObjState,
+    ublock: ObjState,
+    net: ObjState,
+    ub_fields: [Option<(usize, usize)>; 3],
+    net_pred: Option<(usize, usize)>,
 }
 
 struct Edit {
@@ -101,13 +73,22 @@ struct Edit {
     replacement: Cow<'static, str>,
 }
 
+fn insert_into(span: ObjSpan, chunk: impl Into<Cow<'static, str>>) -> Edit {
+    let at = span.end - 1;
+    Edit {
+        start: at,
+        end: at,
+        replacement: chunk.into(),
+    }
+}
+
 fn patch_preferences_bytes(bytes: &[u8]) -> PatchOutcome {
     let Some(scan) = scan_root(bytes) else {
         return PatchOutcome::Untouched;
     };
 
-    let ublock_ok = is_ublock_clean(bytes, &scan.extensions.settings.ublock);
-    let net_ok = is_net_clean(bytes, &scan.net);
+    let ublock_ok = is_ublock_clean(bytes, scan.ublock, &scan.ub_fields);
+    let net_ok = is_net_clean(bytes, scan.net, scan.net_pred);
     if ublock_ok && net_ok {
         return PatchOutcome::AlreadyClean;
     }
@@ -116,20 +97,18 @@ fn patch_preferences_bytes(bytes: &[u8]) -> PatchOutcome {
     let mut root_inserts: Vec<Cow<'static, str>> = Vec::with_capacity(2);
 
     if !ublock_ok {
-        if scan.extensions.invalid_type
-            || scan.extensions.settings.invalid_type
-            || scan.extensions.settings.ublock.invalid_type
+        if matches!(scan.extensions, ObjState::Invalid)
+            || matches!(scan.settings, ObjState::Invalid)
+            || matches!(scan.ublock, ObjState::Invalid)
         {
             return PatchOutcome::Untouched;
         }
-        if let Some(ub) = scan.extensions.settings.ublock.span {
-            let ub_info = &scan.extensions.settings.ublock;
+        if let ObjState::Found(ub) = scan.ublock {
             let mut ub_inserts = String::new();
-            for (key, val, existing) in [
-                ("state", "0", ub_info.state),
-                ("disable_reasons", "[1]", ub_info.disable_reasons),
-                ("preferences", "{}", ub_info.preferences),
-            ] {
+            for ((key, val), existing) in [("state", "0"), ("disable_reasons", "[1]"), ("preferences", "{}")]
+                .into_iter()
+                .zip(scan.ub_fields)
+            {
                 if let Some((vs, ve)) = existing {
                     if trim_ascii(&bytes[vs..ve]) != val.as_bytes() {
                         edits.push(Edit {
@@ -149,33 +128,20 @@ fn patch_preferences_bytes(bytes: &[u8]) -> PatchOutcome {
                 }
             }
             if !ub_inserts.is_empty() {
-                let at = ub.end - 1;
-                edits.push(Edit {
-                    start: at,
-                    end: at,
-                    replacement: Cow::Owned(ub_inserts),
-                });
+                edits.push(insert_into(ub, ub_inserts));
             }
-        } else if let Some(settings) = scan.extensions.settings.span {
+        } else if let ObjState::Found(settings) = scan.settings {
             let prefix = if settings.empty { "" } else { "," };
-            let at = settings.end - 1;
-            edits.push(Edit {
-                start: at,
-                end: at,
-                replacement: Cow::Owned(format!(
-                    r#"{prefix}"{UBLOCK_EXT_ID}":{UBLOCK_DISABLED_OBJ}"#
-                )),
-            });
-        } else if let Some(ext) = scan.extensions.span {
+            edits.push(insert_into(
+                settings,
+                format!(r#"{prefix}"{UBLOCK_EXT_ID}":{UBLOCK_DISABLED_OBJ}"#),
+            ));
+        } else if let ObjState::Found(ext) = scan.extensions {
             let prefix = if ext.empty { "" } else { "," };
-            let at = ext.end - 1;
-            edits.push(Edit {
-                start: at,
-                end: at,
-                replacement: Cow::Owned(format!(
-                    r#"{prefix}"settings":{{"{UBLOCK_EXT_ID}":{UBLOCK_DISABLED_OBJ}}}"#
-                )),
-            });
+            edits.push(insert_into(
+                ext,
+                format!(r#"{prefix}"settings":{{"{UBLOCK_EXT_ID}":{UBLOCK_DISABLED_OBJ}}}"#),
+            ));
         } else {
             root_inserts.push(Cow::Owned(format!(
                 r#""extensions":{{"settings":{{"{UBLOCK_EXT_ID}":{UBLOCK_DISABLED_OBJ}}}}}"#
@@ -184,11 +150,11 @@ fn patch_preferences_bytes(bytes: &[u8]) -> PatchOutcome {
     }
 
     if !net_ok {
-        if scan.net.invalid_type {
+        if matches!(scan.net, ObjState::Invalid) {
             return PatchOutcome::Untouched;
         }
-        if let Some(net) = scan.net.span {
-            if let Some((vs, ve)) = scan.net.network_prediction_options {
+        if let ObjState::Found(net) = scan.net {
+            if let Some((vs, ve)) = scan.net_pred {
                 edits.push(Edit {
                     start: vs,
                     end: ve,
@@ -196,12 +162,7 @@ fn patch_preferences_bytes(bytes: &[u8]) -> PatchOutcome {
                 });
             } else {
                 let prefix = if net.empty { "" } else { "," };
-                let at = net.end - 1;
-                edits.push(Edit {
-                    start: at,
-                    end: at,
-                    replacement: Cow::Owned(format!(r#"{prefix}"network_prediction_options":0"#)),
-                });
+                edits.push(insert_into(net, format!(r#"{prefix}"network_prediction_options":0"#)));
             }
         } else {
             root_inserts.push(Cow::Borrowed(r#""net":{"network_prediction_options":0}"#));
@@ -216,12 +177,7 @@ fn patch_preferences_bytes(bytes: &[u8]) -> PatchOutcome {
             }
             chunk.push_str(item);
         }
-        let at = scan.root.end - 1;
-        edits.push(Edit {
-            start: at,
-            end: at,
-            replacement: Cow::Owned(chunk),
-        });
+        edits.push(insert_into(scan.root, chunk));
     }
 
     edits.sort_unstable_by_key(|e| e.start);
@@ -246,35 +202,27 @@ fn patch_preferences_bytes(bytes: &[u8]) -> PatchOutcome {
     PatchOutcome::Patched(out)
 }
 
-fn is_ublock_clean(bytes: &[u8], ub: &UblockInfo) -> bool {
-    if ub.span.is_none() || ub.invalid_type {
+fn is_ublock_clean(bytes: &[u8], ub: ObjState, fields: &[Option<(usize, usize)>; 3]) -> bool {
+    if !matches!(ub, ObjState::Found(_)) {
         return false;
     }
-    if let Some((s, e)) = ub.state
+    if let Some((s, e)) = fields[0]
         && trim_ascii(&bytes[s..e]) != b"0"
     {
         return false;
     }
-    let Some((rs, re)) = ub.disable_reasons else {
+    let Some((rs, re)) = fields[1] else {
         return false;
     };
     if !is_single_one_array(bytes, (rs, re)) {
         return false;
     }
-    if let Some((ps, pe)) = ub.preferences
-        && !is_empty_object(bytes, (ps, pe))
-    {
-        return false;
-    }
-    true
+    fields[2].is_none_or(|span| is_empty_object(bytes, span))
 }
 
-fn is_net_clean(bytes: &[u8], net: &NetInfo) -> bool {
-    net.span.is_some()
-        && !net.invalid_type
-        && net
-            .network_prediction_options
-            .is_some_and(|(s, e)| trim_ascii(&bytes[s..e]) == b"0")
+fn is_net_clean(bytes: &[u8], net: ObjState, pred: Option<(usize, usize)>) -> bool {
+    matches!(net, ObjState::Found(_))
+        && pred.is_some_and(|(s, e)| trim_ascii(&bytes[s..e]) == b"0")
 }
 
 // ---------------------------------------------------------------------------
@@ -282,7 +230,7 @@ fn is_net_clean(bytes: &[u8], net: &NetInfo) -> bool {
 // ---------------------------------------------------------------------------
 
 #[inline]
-fn skip_ws(bytes: &[u8], mut i: usize) -> usize {
+pub(crate) fn skip_ws(bytes: &[u8], mut i: usize) -> usize {
     while i < bytes.len() && matches!(bytes[i], b' ' | b'\t' | b'\n' | b'\r') {
         i += 1;
     }
@@ -381,7 +329,7 @@ fn parse_number(bytes: &[u8], mut i: usize) -> Option<usize> {
     Some(i)
 }
 
-fn parse_value(bytes: &[u8], start: usize, depth: usize) -> Option<usize> {
+pub(crate) fn parse_value(bytes: &[u8], start: usize, depth: usize) -> Option<usize> {
     if depth > 64 {
         return None;
     }
@@ -391,29 +339,7 @@ fn parse_value(bytes: &[u8], start: usize, depth: usize) -> Option<usize> {
     }
     match bytes[i] {
         b'"' => parse_string(bytes, i),
-        b'{' => {
-            let mut pos = skip_ws(bytes, i + 1);
-            if pos < bytes.len() && bytes[pos] == b'}' {
-                return Some(pos + 1);
-            }
-            loop {
-                pos = parse_string(bytes, pos)?;
-                pos = skip_ws(bytes, pos);
-                if pos >= bytes.len() || bytes[pos] != b':' {
-                    return None;
-                }
-                pos = parse_value(bytes, pos + 1, depth + 1)?;
-                pos = skip_ws(bytes, pos);
-                if pos >= bytes.len() {
-                    return None;
-                }
-                match bytes[pos] {
-                    b',' => pos = skip_ws(bytes, pos + 1),
-                    b'}' => return Some(pos + 1),
-                    _ => return None,
-                }
-            }
-        }
+        b'{' => scan_object(bytes, i, depth, |_, vs, d| parse_value(bytes, vs, d)).map(|s| s.end),
         b'[' => {
             let mut pos = skip_ws(bytes, i + 1);
             if pos < bytes.len() && bytes[pos] == b']' {
@@ -482,102 +408,80 @@ where
     }
 }
 
-fn scan_ublock(bytes: &[u8], start: usize, depth: usize, out: &mut UblockInfo) -> Option<usize> {
-    if start >= bytes.len() || bytes[start] != b'{' {
-        out.invalid_type = true;
-        return parse_value(bytes, start, depth);
-    }
-    let span = scan_object(bytes, start, depth, |key, vs, d| {
-        let ve = parse_value(bytes, vs, d)?;
-        match key {
-            b"state" => out.state = Some((vs, ve)),
-            b"disable_reasons" => out.disable_reasons = Some((vs, ve)),
-            b"preferences" => out.preferences = Some((vs, ve)),
-            _ => {}
-        }
-        Some(ve)
-    })?;
-    out.span = Some(span);
-    Some(span.end)
-}
-
-fn scan_settings(
+fn scan_child_obj<F>(
     bytes: &[u8],
     start: usize,
     depth: usize,
-    out: &mut SettingsInfo,
-) -> Option<usize> {
+    slot: &mut ObjState,
+    on_field: F,
+) -> Option<usize>
+where
+    F: FnMut(&[u8], usize, usize) -> Option<usize>,
+{
     if start >= bytes.len() || bytes[start] != b'{' {
-        out.invalid_type = true;
+        *slot = ObjState::Invalid;
         return parse_value(bytes, start, depth);
     }
-    let span = scan_object(bytes, start, depth, |key, vs, d| {
-        if key == UBLOCK_EXT_ID.as_bytes() {
-            scan_ublock(bytes, vs, d, &mut out.ublock)
-        } else {
-            parse_value(bytes, vs, d)
-        }
-    })?;
-    out.span = Some(span);
+    let span = scan_object(bytes, start, depth, on_field)?;
+    *slot = ObjState::Found(span);
     Some(span.end)
 }
 
-fn scan_extensions(
-    bytes: &[u8],
-    start: usize,
-    depth: usize,
-    out: &mut ExtensionsInfo,
-) -> Option<usize> {
-    if start >= bytes.len() || bytes[start] != b'{' {
-        out.invalid_type = true;
-        return parse_value(bytes, start, depth);
-    }
-    let span = scan_object(bytes, start, depth, |key, vs, d| {
-        if key == b"settings" {
-            scan_settings(bytes, vs, d, &mut out.settings)
-        } else {
-            parse_value(bytes, vs, d)
-        }
-    })?;
-    out.span = Some(span);
-    Some(span.end)
-}
-
-fn scan_net(bytes: &[u8], start: usize, depth: usize, out: &mut NetInfo) -> Option<usize> {
-    if start >= bytes.len() || bytes[start] != b'{' {
-        out.invalid_type = true;
-        return parse_value(bytes, start, depth);
-    }
-    let span = scan_object(bytes, start, depth, |key, vs, d| {
-        let ve = parse_value(bytes, vs, d)?;
-        if key == b"network_prediction_options" {
-            out.network_prediction_options = Some((vs, ve));
-        }
-        Some(ve)
-    })?;
-    out.span = Some(span);
-    Some(span.end)
-}
-
-fn scan_root(bytes: &[u8]) -> Option<RootScan> {
+fn scan_root(bytes: &[u8]) -> Option<Scan> {
     let start = skip_ws(bytes, 0);
     if start >= bytes.len() || bytes[start] != b'{' {
         return None;
     }
-    let mut extensions = ExtensionsInfo::default();
-    let mut net = NetInfo::default();
+    let mut extensions = ObjState::Missing;
+    let mut settings = ObjState::Missing;
+    let mut ublock = ObjState::Missing;
+    let mut net = ObjState::Missing;
+    let mut ub_fields = [None; 3];
+    let mut net_pred = None;
+
     let root = scan_object(bytes, start, 0, |key, vs, d| match key {
-        b"extensions" => scan_extensions(bytes, vs, d, &mut extensions),
-        b"net" => scan_net(bytes, vs, d, &mut net),
+        b"extensions" => scan_child_obj(bytes, vs, d, &mut extensions, |k, vs, d| {
+            if k == b"settings" {
+                scan_child_obj(bytes, vs, d, &mut settings, |k, vs, d| {
+                    if k == UBLOCK_EXT_ID.as_bytes() {
+                        scan_child_obj(bytes, vs, d, &mut ublock, |k, vs, d| {
+                            let ve = parse_value(bytes, vs, d)?;
+                            match k {
+                                b"state" => ub_fields[0] = Some((vs, ve)),
+                                b"disable_reasons" => ub_fields[1] = Some((vs, ve)),
+                                b"preferences" => ub_fields[2] = Some((vs, ve)),
+                                _ => {}
+                            }
+                            Some(ve)
+                        })
+                    } else {
+                        parse_value(bytes, vs, d)
+                    }
+                })
+            } else {
+                parse_value(bytes, vs, d)
+            }
+        }),
+        b"net" => scan_child_obj(bytes, vs, d, &mut net, |k, vs, d| {
+            let ve = parse_value(bytes, vs, d)?;
+            if k == b"network_prediction_options" {
+                net_pred = Some((vs, ve));
+            }
+            Some(ve)
+        }),
         _ => parse_value(bytes, vs, d),
     })?;
     if skip_ws(bytes, root.end) != bytes.len() {
         return None;
     }
-    Some(RootScan {
+    Some(Scan {
         root,
         extensions,
+        settings,
+        ublock,
         net,
+        ub_fields,
+        net_pred,
     })
 }
 

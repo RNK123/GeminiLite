@@ -1,11 +1,9 @@
 use std::env;
 use std::fs;
-use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
-use std::thread;
+use std::path::PathBuf;
 use std::time::Duration;
 
-use crate::dbus::{DBusConn, DBusMsg, MSG_METHOD_CALL, MethodCall, PortalTheme, enc_str};
+use crate::dbus::{DBusConn, DBusMsg, MSG_METHOD_CALL, PortalTheme, enc_str};
 
 const KWIN_DEST: &str = "org.kde.KWin";
 const SCRIPTING_PATH: &str = "/Scripting";
@@ -43,13 +41,9 @@ pub struct ActionOutcome {
     pub portal_theme: Option<PortalTheme>,
 }
 
-pub fn run_action(action: Action) -> bool {
-    run_action_with_portal(action, false).handled
-}
-
-pub fn run_action_with_portal(action: Action, query_portal_on_miss: bool) -> ActionOutcome {
-    run_action_dbus_with_portal(action, query_portal_on_miss).unwrap_or_else(|| ActionOutcome {
-        handled: run_action_cli(action),
+pub fn run_action(action: Action, query_portal_on_miss: bool) -> ActionOutcome {
+    run_action_dbus(action, query_portal_on_miss).unwrap_or(ActionOutcome {
+        handled: false,
         portal_theme: None,
     })
 }
@@ -96,14 +90,14 @@ fn execute_script_dbus(conn: &mut DBusConn, plugin: &str, js: &str) -> Option<bo
     enc_str(&mut load_body, script_path_str);
     enc_str(&mut load_body, plugin);
 
-    let load_reply = conn.call_simple(&MethodCall {
-        dest: KWIN_DEST,
-        path: SCRIPTING_PATH,
-        iface: SCRIPTING_IFACE,
-        member: "loadScript",
-        sig: "ss",
-        body: &load_body,
-    })?;
+    let load_reply = conn.call_simple(
+        KWIN_DEST,
+        SCRIPTING_PATH,
+        SCRIPTING_IFACE,
+        "loadScript",
+        "ss",
+        &load_body,
+    )?;
     if load_reply.is_error() {
         return Some(false);
     }
@@ -120,14 +114,12 @@ fn execute_script_dbus(conn: &mut DBusConn, plugin: &str, js: &str) -> Option<bo
     let mut pending_reply: Option<(u32, String)> = None;
 
     let run_res = conn.call(
-        &MethodCall {
-            dest: KWIN_DEST,
-            path: &script_obj,
-            iface: SCRIPT_IFACE,
-            member: "run",
-            sig: "",
-            body: &[],
-        },
+        KWIN_DEST,
+        &script_obj,
+        SCRIPT_IFACE,
+        "run",
+        "",
+        &[],
         &mut |msg| {
             if let Some((val, reply_to)) = parse_done_callback(msg) {
                 found = Some(val);
@@ -160,14 +152,14 @@ fn execute_script_dbus(conn: &mut DBusConn, plugin: &str, js: &str) -> Option<bo
     // Fire-and-forget unloadScript: avoids a full D-Bus round-trip on the exit path.
     let mut unload_body = Vec::with_capacity(plugin.len() + 8);
     enc_str(&mut unload_body, plugin);
-    conn.call_no_reply(&MethodCall {
-        dest: KWIN_DEST,
-        path: SCRIPTING_PATH,
-        iface: SCRIPTING_IFACE,
-        member: "unloadScript",
-        sig: "s",
-        body: &unload_body,
-    });
+    conn.call_no_reply(
+        KWIN_DEST,
+        SCRIPTING_PATH,
+        SCRIPTING_IFACE,
+        "unloadScript",
+        "s",
+        &unload_body,
+    );
 
     if run_errored {
         return Some(false);
@@ -175,10 +167,7 @@ fn execute_script_dbus(conn: &mut DBusConn, plugin: &str, js: &str) -> Option<bo
     found
 }
 
-fn run_action_dbus_with_portal(
-    action: Action,
-    query_portal_on_miss: bool,
-) -> Option<ActionOutcome> {
+fn run_action_dbus(action: Action, query_portal_on_miss: bool) -> Option<ActionOutcome> {
     let mut conn = DBusConn::connect()?;
     let plugin = format!("gemini_lite_{}", std::process::id());
     let callback_js = format!(
@@ -192,129 +181,6 @@ fn run_action_dbus_with_portal(
         handled,
         portal_theme,
     })
-}
-
-// ---------------------------------------------------------------------------
-// Compact CLI fallback (dbus-send preferred over qdbus6) if direct Unix socket
-// D-Bus is unavailable. Uses XDG_RUNTIME_DIR tmpfs and a tight 2 ms poll.
-// ---------------------------------------------------------------------------
-
-fn dbus_cli_call(path: &str, iface: &str, method: &str, str_args: &[&str]) -> Option<String> {
-    if Path::new("/usr/bin/dbus-send").exists() {
-        let mut cmd = Command::new("/usr/bin/dbus-send");
-        cmd.args([
-            "--session",
-            "--print-reply=literal",
-            "--dest=org.kde.KWin",
-            path,
-            &format!("{iface}.{method}"),
-        ]);
-        for arg in str_args {
-            cmd.arg(format!("string:{arg}"));
-        }
-        let out = cmd
-            .stdin(Stdio::null())
-            .stderr(Stdio::null())
-            .output()
-            .ok()?;
-        return out.status.success().then(|| {
-            String::from_utf8_lossy(&out.stdout)
-                .split_whitespace()
-                .last()
-                .unwrap_or_default()
-                .to_string()
-        });
-    }
-
-    let out = Command::new("/usr/bin/qdbus6")
-        .args([KWIN_DEST, path, method])
-        .args(str_args)
-        .stdin(Stdio::null())
-        .stderr(Stdio::null())
-        .output()
-        .ok()?;
-    out.status
-        .success()
-        .then(|| String::from_utf8_lossy(&out.stdout).trim().to_string())
-}
-
-fn unload_script_cli(plugin: &str) {
-    let _ = dbus_cli_call(SCRIPTING_PATH, SCRIPTING_IFACE, "unloadScript", &[plugin]);
-}
-
-fn run_action_cli(action: Action) -> bool {
-    let pid = std::process::id();
-    let rt = runtime_dir();
-    let marker_plugin = format!("gemini_lite_m_{pid}");
-    let action_plugin = format!("gemini_lite_a_{pid}");
-    let marker_path = rt.join(format!("{marker_plugin}.js"));
-    let action_path = rt.join(format!("{action_plugin}.js"));
-
-    let _marker_guard = TempFileGuard(marker_path.clone());
-    let _action_guard = TempFileGuard(action_path.clone());
-
-    let on_done_js = format!(
-        r#"if(found){{callDBus("{KWIN_DEST}","{SCRIPTING_PATH}","{SCRIPTING_IFACE}","unloadScript","{marker_plugin}");}}"#,
-    );
-    let action_js = build_action_js(action, &on_done_js);
-
-    if fs::write(&marker_path, "// GeminiLite marker\n").is_err()
-        || fs::write(&action_path, action_js).is_err()
-    {
-        return false;
-    }
-
-    let (Some(m_str), Some(a_str)) = (marker_path.to_str(), action_path.to_str()) else {
-        return false;
-    };
-
-    if dbus_cli_call(
-        SCRIPTING_PATH,
-        SCRIPTING_IFACE,
-        "loadScript",
-        &[m_str, &marker_plugin],
-    )
-    .is_none()
-    {
-        return false;
-    }
-
-    let Some(script_id) = dbus_cli_call(
-        SCRIPTING_PATH,
-        SCRIPTING_IFACE,
-        "loadScript",
-        &[a_str, &action_plugin],
-    ) else {
-        unload_script_cli(&marker_plugin);
-        return false;
-    };
-
-    let script_obj = format!("/Scripting/Script{script_id}");
-    let _ = dbus_cli_call(&script_obj, SCRIPT_IFACE, "run", &[]);
-
-    let mut found = false;
-    for attempt in 0..10 {
-        if let Some(val) = dbus_cli_call(
-            SCRIPTING_PATH,
-            SCRIPTING_IFACE,
-            "isScriptLoaded",
-            &[&marker_plugin],
-        ) && val == "false"
-        {
-            found = true;
-            break;
-        }
-        if attempt < 9 {
-            thread::sleep(Duration::from_millis(2));
-        }
-    }
-
-    if !found {
-        unload_script_cli(&marker_plugin);
-    }
-    unload_script_cli(&action_plugin);
-
-    found
 }
 
 #[cfg(test)]

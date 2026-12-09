@@ -114,13 +114,18 @@ pub fn launch(
     }
 
     // Fallback (only reached if direct exec failed or binary is missing).
-    let fallback_args = build_wrapper_args(
-        isolated,
-        ext_dir,
-        profile_dir,
-        wayland_active,
-        effective_portal_theme,
-    );
+    let fallback_args = if isolated {
+        build_direct_args(
+            true,
+            Vec::new(),
+            ext_dir,
+            profile_dir,
+            wayland_active,
+            effective_portal_theme,
+        )
+    } else {
+        vec![format!("--app={GEMINI_URL}")]
+    };
     for bin in ["helium-browser", HELIUM_WRAPPER] {
         last_err = Some(
             Command::new(bin)
@@ -157,35 +162,25 @@ fn build_ld_library_path_with_dirs(
     has_lib: bool,
     has_lib_target: bool,
 ) -> String {
-    let mut base = String::from(HELIUM_DIR);
+    let mut parts = vec![HELIUM_DIR.to_string()];
     if has_lib {
-        base.push(':');
-        base.push_str(HELIUM_DIR);
-        base.push_str("/lib");
+        parts.push(format!("{HELIUM_DIR}/lib"));
     }
     if has_lib_target {
-        base.push(':');
-        base.push_str(HELIUM_DIR);
-        base.push_str("/lib.target");
+        parts.push(format!("{HELIUM_DIR}/lib.target"));
     }
-    match existing {
-        Some(prev) if !prev.is_empty() => format!("{base}:{prev}"),
-        _ => base,
+    if let Some(prev) = existing.filter(|s| !s.is_empty()) {
+        parts.push(prev.to_string());
     }
-}
-
-fn user_flags_conf_path() -> PathBuf {
-    if let Ok(xdg) = env::var("XDG_CONFIG_HOME")
-        && !xdg.is_empty()
-    {
-        return PathBuf::from(xdg).join("helium-browser-flags.conf");
-    }
-    crate::home_dir().join(".config/helium-browser-flags.conf")
+    parts.join(":")
 }
 
 fn load_system_and_user_flags() -> Vec<String> {
     let mut flags = Vec::with_capacity(16);
-    for path in [PathBuf::from(SYS_FLAGS_CONF), user_flags_conf_path()] {
+    for path in [
+        PathBuf::from(SYS_FLAGS_CONF),
+        crate::config_dir().join("helium-browser-flags.conf"),
+    ] {
         if let Ok(content) = fs::read_to_string(path) {
             parse_flags_content(&content, &mut flags);
         }
@@ -213,65 +208,42 @@ fn parse_flags_content(content: &str, out: &mut Vec<String>) {
 }
 
 fn tokenize_line(line: &str, out: &mut Vec<String>) {
-    let mut current = String::new();
+    let mut cur = String::new();
     let mut in_token = false;
-    let mut in_single = false;
-    let mut in_double = false;
+    let mut quote = 0u8;
     let mut chars = line.chars().peekable();
 
     while let Some(c) = chars.next() {
-        if in_single {
-            if c == '\'' {
-                in_single = false;
-            } else {
-                current.push(c);
-            }
-            continue;
-        }
-        if in_double {
-            if c == '"' {
-                in_double = false;
-            } else if c == '\\'
-                && let Some(&next) = chars.peek()
-                && matches!(next, '"' | '\\')
-            {
-                current.push(chars.next().unwrap());
-            } else {
-                current.push(c);
-            }
-            continue;
-        }
-
-        match c {
-            '\'' => {
-                in_single = true;
+        match (quote, c) {
+            (b'\'', '\'') | (b'"', '"') => quote = 0,
+            (b'\'', _) => cur.push(c),
+            (b'"', '\\') if matches!(chars.peek(), Some('"' | '\\')) => cur.push(chars.next().unwrap()),
+            (b'"', _) => cur.push(c),
+            (0, '\'' | '"') => {
+                quote = c as u8;
                 in_token = true;
             }
-            '"' => {
-                in_double = true;
-                in_token = true;
-            }
-            '\\' => {
+            (0, '\\') => {
                 in_token = true;
                 if let Some(next) = chars.next() {
-                    current.push(next);
+                    cur.push(next);
                 }
             }
-            c if c.is_whitespace() => {
+            (0, c) if c.is_whitespace() => {
                 if in_token {
-                    out.push(std::mem::take(&mut current));
+                    out.push(std::mem::take(&mut cur));
                     in_token = false;
                 }
             }
-            _ => {
+            (0, _) => {
                 in_token = true;
-                current.push(c);
+                cur.push(c);
             }
+            _ => unreachable!(),
         }
     }
-
     if in_token {
-        out.push(current);
+        out.push(cur);
     }
 }
 
@@ -469,47 +441,6 @@ fn build_direct_args(
     }
 
     merger.finish(GEMINI_URL)
-}
-
-fn build_wrapper_args(
-    isolated: bool,
-    ext_dir: &Path,
-    profile_dir: &Path,
-    wayland_active: bool,
-    portal_theme: PortalTheme,
-) -> Vec<String> {
-    let app_arg = format!("--app={GEMINI_URL}");
-    if !isolated {
-        return vec![app_arg];
-    }
-
-    let mut args = Vec::with_capacity(ISOLATED_COLD_START_FLAGS.len() + 12);
-    args.push(format!("--user-data-dir={}", profile_dir.display()));
-    args.push(format!("--load-extension={}", ext_dir.display()));
-    args.push(format!("--disable-extensions-except={}", ext_dir.display()));
-    if wayland_active {
-        args.push("--ozone-platform=wayland".to_string());
-        if portal_theme != PortalTheme::Unavailable {
-            args.push("--ui-toolkit=fallback".to_string());
-            args.push("--enable-wayland-ime".to_string());
-            if portal_theme == PortalTheme::Dark {
-                args.push("--force-dark-mode".to_string());
-            }
-        }
-    }
-    args.push(format!("--disk-cache-size={DISK_CACHE_SIZE_BYTES}"));
-    args.push(format!("--origin-to-force-quic-on={FORCE_QUIC_ORIGINS}"));
-    args.extend(ISOLATED_COLD_START_FLAGS.iter().map(|f| (*f).to_string()));
-    args.push(format!(
-        "--enable-features=NetworkServiceInProcess2,{}",
-        ISOLATED_ENABLE_FEATURES.join(",")
-    ));
-    args.push(format!(
-        "--disable-features={},NetworkServiceOutOfProcess",
-        ISOLATED_DISABLE_FEATURES.join(",")
-    ));
-    args.push(app_arg);
-    args
 }
 
 #[cfg(test)]

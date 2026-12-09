@@ -6,9 +6,10 @@ mod native_host;
 mod prefs;
 
 use std::env;
-use std::path::PathBuf;
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
 
-use dbus::PortalTheme;
 use kwin::Action;
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -53,20 +54,25 @@ pub fn home_dir() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from("."))
 }
 
+pub fn config_dir() -> PathBuf {
+    env::var_os("XDG_CONFIG_HOME")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| home_dir().join(".config"))
+}
+
+pub fn write_atomic(target: &Path, content: &[u8]) -> io::Result<()> {
+    let tmp = target.with_extension(format!("gl.{}.tmp", std::process::id()));
+    fs::write(&tmp, content)?;
+    if let Err(err) = fs::rename(&tmp, target) {
+        let _ = fs::remove_file(&tmp);
+        return Err(err);
+    }
+    Ok(())
+}
+
 fn data_dir() -> PathBuf {
     home_dir().join(".local/share/gemini-lite")
-}
-
-fn extension_path() -> PathBuf {
-    data_dir().join("extension")
-}
-
-fn profile_path() -> PathBuf {
-    data_dir().join("profile")
-}
-
-fn launch_gemini(isolated: bool, portal_theme: Option<PortalTheme>) {
-    helium::launch(isolated, &extension_path(), &profile_path(), portal_theme);
 }
 
 fn parse_args<I: IntoIterator<Item = String>>(args: I) -> Result<CliAction, String> {
@@ -112,17 +118,20 @@ fn parse_args<I: IntoIterator<Item = String>>(args: I) -> Result<CliAction, Stri
 }
 
 fn main() {
-    diag::install_panic_hook(data_dir());
+    let data = data_dir();
+    let ext = data.join("extension");
+    let profile = data.join("profile");
+    diag::install_panic_hook(data.clone());
     match parse_args(env::args().skip(1)) {
         Ok(CliAction::Help) => print_usage(),
         Ok(CliAction::Version) => println!("GeminiLite {}", VERSION),
-        Ok(CliAction::ExtensionPath) => println!("{}", extension_path().display()),
+        Ok(CliAction::ExtensionPath) => println!("{}", ext.display()),
         Ok(CliAction::Logs) => {
-            let lines = diag::read_recent(&data_dir(), 50);
+            let lines = diag::read_recent(&data, 50);
             if lines.is_empty() {
                 println!(
                     "Aucun log de diagnostic ({}).",
-                    diag::log_path(&data_dir()).display()
+                    diag::log_path(&data).display()
                 );
             } else {
                 for line in lines {
@@ -131,25 +140,24 @@ fn main() {
             }
         }
         Ok(CliAction::NativeHost) => {
-            std::process::exit(native_host::run_native_host(&data_dir()));
+            std::process::exit(native_host::run_native_host(&data));
         }
         Ok(CliAction::InstallNativeHost) => {
-            native_host::install_manifests(&profile_path());
+            native_host::install_manifests(&profile);
         }
         Ok(CliAction::Close) => {
-            let _ = kwin::run_action(Action::Close);
+            let _ = kwin::run_action(Action::Close, false);
         }
-        Ok(CliAction::Toggle { isolated }) => {
-            let outcome = kwin::run_action_with_portal(Action::Toggle, isolated);
+        Ok(CliAction::Launch { isolated }) => helium::launch(isolated, &ext, &profile, None),
+        Ok(act @ (CliAction::Toggle { .. } | CliAction::FocusOrLaunch { .. })) => {
+            let (kwin_act, isolated) = match act {
+                CliAction::Toggle { isolated } => (Action::Toggle, isolated),
+                CliAction::FocusOrLaunch { isolated } => (Action::Focus, isolated),
+                _ => unreachable!(),
+            };
+            let outcome = kwin::run_action(kwin_act, isolated);
             if !outcome.handled {
-                launch_gemini(isolated, outcome.portal_theme);
-            }
-        }
-        Ok(CliAction::Launch { isolated }) => launch_gemini(isolated, None),
-        Ok(CliAction::FocusOrLaunch { isolated }) => {
-            let outcome = kwin::run_action_with_portal(Action::Focus, isolated);
-            if !outcome.handled {
-                launch_gemini(isolated, outcome.portal_theme);
+                helium::launch(isolated, &ext, &profile, outcome.portal_theme);
             }
         }
         Err(other) => {

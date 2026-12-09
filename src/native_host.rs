@@ -17,12 +17,7 @@ const MAX_URL_LEN: usize = 8192;
 const HELIUM_PREFIX: &str = "/opt/helium-browser-bin";
 
 pub fn shared_helium_profile_dir() -> PathBuf {
-    if let Ok(xdg) = env::var("XDG_CONFIG_HOME")
-        && !xdg.is_empty()
-    {
-        return PathBuf::from(xdg).join("net.imput.helium");
-    }
-    crate::home_dir().join(".config/net.imput.helium")
+    crate::config_dir().join("net.imput.helium")
 }
 
 pub fn resolve_host_binary() -> PathBuf {
@@ -72,13 +67,7 @@ pub fn ensure_manifest(profile_dir: &Path, bin_path: &Path) -> io::Result<()> {
     }
 
     fs::create_dir_all(&hosts_dir)?;
-    let tmp = manifest_path.with_extension(format!("gl.{}.tmp", std::process::id()));
-    fs::write(&tmp, expected.as_bytes())?;
-    if let Err(err) = fs::rename(&tmp, &manifest_path) {
-        let _ = fs::remove_file(&tmp);
-        return Err(err);
-    }
-    Ok(())
+    crate::write_atomic(&manifest_path, expected.as_bytes())
 }
 
 pub fn install_manifests(isolated_profile_dir: &Path) {
@@ -141,12 +130,7 @@ fn write_frame<W: Write>(writer: &mut W, json: &str) -> io::Result<()> {
     writer.flush()
 }
 
-fn skip_ws(bytes: &[u8], mut i: usize) -> usize {
-    while i < bytes.len() && bytes[i].is_ascii_whitespace() {
-        i += 1;
-    }
-    i
-}
+use crate::prefs::{parse_value, skip_ws};
 
 fn parse_json_string(bytes: &[u8], start: usize) -> Option<(String, usize)> {
     if bytes.get(start) != Some(&b'"') {
@@ -194,49 +178,6 @@ fn parse_json_string(bytes: &[u8], start: usize) -> Option<(String, usize)> {
     None
 }
 
-fn skip_json_value(bytes: &[u8], start: usize) -> Option<usize> {
-    let i = skip_ws(bytes, start);
-    let b = *bytes.get(i)?;
-    match b {
-        b'"' => parse_json_string(bytes, i).map(|(_, next)| next),
-        b'{' | b'[' => {
-            let mut depth = 0usize;
-            let mut idx = i;
-            while idx < bytes.len() {
-                match bytes[idx] {
-                    b'"' => {
-                        let (_, next) = parse_json_string(bytes, idx)?;
-                        idx = next;
-                    }
-                    b'{' | b'[' => {
-                        depth += 1;
-                        idx += 1;
-                    }
-                    b'}' | b']' => {
-                        depth -= 1;
-                        idx += 1;
-                        if depth == 0 {
-                            return Some(idx);
-                        }
-                    }
-                    _ => idx += 1,
-                }
-            }
-            None
-        }
-        _ => {
-            let mut idx = i;
-            while idx < bytes.len()
-                && !matches!(bytes[idx], b',' | b'}' | b']')
-                && !bytes[idx].is_ascii_whitespace()
-            {
-                idx += 1;
-            }
-            (idx > i).then_some(idx)
-        }
-    }
-}
-
 pub fn extract_url_field(payload: &[u8]) -> Option<String> {
     let mut i = skip_ws(payload, 0);
     if payload.get(i) != Some(&b'{') {
@@ -257,11 +198,10 @@ pub fn extract_url_field(payload: &[u8]) -> Option<String> {
             let (val, _) = parse_json_string(payload, i)?;
             return Some(val);
         }
-        i = skip_json_value(payload, i)?;
+        i = parse_value(payload, i, 0)?;
         i = skip_ws(payload, i);
         match payload.get(i) {
             Some(b',') => i = skip_ws(payload, i + 1),
-            Some(b'}') => return None,
             _ => return None,
         }
     }

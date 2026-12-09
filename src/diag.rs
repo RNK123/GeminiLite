@@ -38,12 +38,12 @@ pub fn read_recent(data_dir: &Path, max_lines: usize) -> Vec<String> {
     let Ok(content) = fs::read_to_string(log_path(data_dir)) else {
         return Vec::new();
     };
-    let lines: Vec<String> = content.lines().map(String::from).collect();
-    if lines.len() <= max_lines {
-        lines
-    } else {
-        lines[lines.len() - max_lines..].to_vec()
-    }
+    let total = content.lines().count();
+    content
+        .lines()
+        .skip(total.saturating_sub(max_lines))
+        .map(String::from)
+        .collect()
 }
 
 pub fn install_panic_hook(data_dir: PathBuf) {
@@ -51,16 +51,14 @@ pub fn install_panic_hook(data_dir: PathBuf) {
     std::panic::set_hook(Box::new(move |info| {
         let loc = info
             .location()
-            .map(|l| format!("{}:{}", l.file(), l.line()))
-            .unwrap_or_else(|| "unknown".to_string());
-        let payload = if let Some(s) = info.payload().downcast_ref::<&str>() {
-            (*s).to_string()
-        } else if let Some(s) = info.payload().downcast_ref::<String>() {
-            s.clone()
-        } else {
-            "non-string panic payload".to_string()
-        };
-        append_entry(&data_dir, "PANIC", &loc, &payload);
+            .map_or_else(|| "unknown".to_string(), |l| format!("{}:{}", l.file(), l.line()));
+        let payload = info
+            .payload()
+            .downcast_ref::<&str>()
+            .copied()
+            .or_else(|| info.payload().downcast_ref::<String>().map(String::as_str))
+            .unwrap_or("non-string panic payload");
+        append_entry(&data_dir, "PANIC", &loc, payload);
         prev(info);
     }));
 }

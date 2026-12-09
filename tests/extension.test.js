@@ -47,7 +47,7 @@ test("manifest.json: valid MV3, deterministic key, background worker, expected c
   assert.strictEqual(m.content_scripts[0].world, "MAIN");
   assert.strictEqual(m.content_scripts[0].run_at, "document_start");
   assert.deepStrictEqual(m.content_scripts[1].css, ["clean.css"]);
-  assert.deepStrictEqual(m.content_scripts[1].js, ["clean-core.js", "clean-dom.js", "clean.js", "links.js"]);
+  assert.deepStrictEqual(m.content_scripts[1].js, ["clean.js", "links.js"]);
   assert.strictEqual(m.content_scripts[1].run_at, "document_start");
 });
 

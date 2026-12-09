@@ -7,7 +7,7 @@ FLAGS_CONF  = $(HOME)/.config/helium-browser-flags.conf
 
 TARGET      = target/release/gemini-lite
 SOURCES     = Cargo.toml $(wildcard src/*.rs)
-EXT_FILES   = manifest.json rules.json perf.js clean.css clean-core.js clean-dom.js clean.js background.js links.js
+EXT_FILES   = manifest.json rules.json perf.js clean.css clean.js background.js links.js
 
 .PHONY: all test e2e check logs install uninstall clean
 
@@ -35,7 +35,7 @@ check:
 
 install: $(TARGET)
 	install -Dm755 $(TARGET) $(BINDIR)/gemini-lite
-	rm -rf "$(EXTDIR)/_metadata/generated_indexed_rulesets"
+	rm -rf "$(EXTDIR)"
 	@for f in $(EXT_FILES); do \
 		install -Dm644 "extension/$$f" "$(EXTDIR)/$$f"; \
 	done

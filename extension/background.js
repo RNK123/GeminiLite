@@ -3,21 +3,13 @@
 const NATIVE_HOST = "com.geminilite.opener";
 const DEDUP_WINDOW_MS = 1500;
 const CHILD_TAB_TTL_MS = 15000;
-
-const AUTH_HOSTS = new Set([
-  "accounts.google.com",
-  "accounts.youtube.com",
-  "consent.google.com",
-  "ogs.google.com",
-  "gds.google.com"
-]);
+const AUTH_HOSTS = new Set(["accounts.google.com", "accounts.youtube.com", "consent.google.com", "ogs.google.com", "gds.google.com"]);
 
 const recentUrls = new Map();
 const geminiChildTabs = new Map();
 
-function isGeminiPageUrl(raw) {
-  return typeof raw === "string" && raw.startsWith("https://gemini.google.com/");
-}
+const isGeminiPageUrl = (raw) => typeof raw === "string" && raw.startsWith("https://gemini.google.com/");
+const quiet = (res) => { if (res && typeof res.catch === "function") res.catch(() => {}); };
 
 function isExternalHttpUrl(raw) {
   if (typeof raw !== "string" || !raw) return false;
@@ -25,8 +17,7 @@ function isExternalHttpUrl(raw) {
     const u = new URL(raw);
     if (u.protocol !== "http:" && u.protocol !== "https:") return false;
     const h = u.hostname.toLowerCase();
-    if (h === "gemini.google.com" || h.endsWith(".gemini.google.com")) return false;
-    return !AUTH_HOSTS.has(h);
+    return h !== "gemini.google.com" && !h.endsWith(".gemini.google.com") && !AUTH_HOSTS.has(h);
   } catch (_) {
     return false;
   }
@@ -44,31 +35,24 @@ function openExternal(url) {
   pruneMapByAge(recentUrls, DEDUP_WINDOW_MS, nowMs);
   if (recentUrls.has(url)) return true;
   recentUrls.set(url, nowMs);
-
   try {
-    const res = chrome.runtime.sendNativeMessage(NATIVE_HOST, { url });
-    if (res && typeof res.catch === "function") res.catch(() => {});
+    quiet(chrome.runtime.sendNativeMessage(NATIVE_HOST, { url }));
+    return true;
   } catch (_) {
     return false;
   }
-  return true;
 }
 
-function closeTabQuietly(tabId) {
-  if (tabId == null) return;
-  try {
-    const res = chrome.tabs.remove(tabId);
-    if (res && typeof res.catch === "function") res.catch(() => {});
-  } catch (_) {}
+function routeTab(tabId, url) {
+  if (isExternalHttpUrl(url)) {
+    openExternal(url);
+    try { quiet(chrome.tabs.remove(tabId)); } catch (_) {}
+  }
 }
 
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   if (!msg || msg.type !== "openExternal") return false;
-  if (!sender || !sender.tab || !isGeminiPageUrl(sender.tab.url)) {
-    sendResponse({ ok: false });
-    return false;
-  }
-  const ok = openExternal(msg.url);
+  const ok = !!(sender && sender.tab && isGeminiPageUrl(sender.tab.url)) && openExternal(msg.url);
   sendResponse({ ok });
   return false;
 });
@@ -77,28 +61,17 @@ chrome.tabs.onCreated.addListener((tab) => {
   if (!tab || tab.id == null || tab.openerTabId == null) return;
   const nowMs = Date.now();
   pruneMapByAge(geminiChildTabs, CHILD_TAB_TTL_MS, nowMs);
-
   const handleOpener = (opener) => {
     if (!opener || !isGeminiPageUrl(opener.url)) return;
     const candidate = tab.pendingUrl || tab.url || "";
-    if (!candidate || candidate === "about:blank") {
-      geminiChildTabs.set(tab.id, nowMs);
-      return;
-    }
-    if (isExternalHttpUrl(candidate)) {
-      openExternal(candidate);
-      closeTabQuietly(tab.id);
-    }
+    if (!candidate || candidate === "about:blank") geminiChildTabs.set(tab.id, nowMs);
+    else routeTab(tab.id, candidate);
   };
-
   try {
-    const maybePromise = chrome.tabs.get(tab.openerTabId, (opener) => {
-      if (chrome.runtime && chrome.runtime.lastError) return;
-      handleOpener(opener);
+    const p = chrome.tabs.get(tab.openerTabId, (opener) => {
+      if (!(chrome.runtime && chrome.runtime.lastError)) handleOpener(opener);
     });
-    if (maybePromise && typeof maybePromise.then === "function") {
-      maybePromise.then(handleOpener).catch(() => {});
-    }
+    if (p && typeof p.then === "function") p.then(handleOpener).catch(() => {});
   } catch (_) {}
 });
 
@@ -107,10 +80,7 @@ chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
   const candidate = (changeInfo && changeInfo.url) || (tab && (tab.pendingUrl || tab.url)) || "";
   if (!candidate || candidate === "about:blank") return;
   geminiChildTabs.delete(tabId);
-  if (isExternalHttpUrl(candidate)) {
-    openExternal(candidate);
-    closeTabQuietly(tabId);
-  }
+  routeTab(tabId, candidate);
 });
 
 chrome.tabs.onRemoved.addListener((tabId) => {

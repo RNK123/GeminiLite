@@ -2,13 +2,7 @@
   "use strict";
   if (location.hostname !== "gemini.google.com") return;
 
-  const AUTH_HOSTS = new Set([
-    "accounts.google.com",
-    "accounts.youtube.com",
-    "consent.google.com",
-    "ogs.google.com",
-    "gds.google.com"
-  ]);
+  const AUTH_HOSTS = new Set(["accounts.google.com", "accounts.youtube.com", "consent.google.com", "ogs.google.com", "gds.google.com"]);
 
   const resolveExternalUrl = (raw) => {
     if (typeof raw !== "string") return null;
@@ -18,8 +12,7 @@
       const u = new URL(trimmed, location.href);
       if (u.protocol !== "http:" && u.protocol !== "https:") return null;
       const h = u.hostname.toLowerCase();
-      if (h === "gemini.google.com" || h.endsWith(".gemini.google.com")) return null;
-      if (AUTH_HOSTS.has(h)) return null;
+      if (h === "gemini.google.com" || h.endsWith(".gemini.google.com") || AUTH_HOSTS.has(h)) return null;
       return u.href;
     } catch (_) {
       return null;
@@ -27,9 +20,7 @@
   };
 
   const sendOpenExternal = (url) => {
-    if (!url || typeof chrome === "undefined" || !chrome.runtime || typeof chrome.runtime.sendMessage !== "function") {
-      return;
-    }
+    if (!url || typeof chrome === "undefined" || !chrome.runtime || typeof chrome.runtime.sendMessage !== "function") return;
     try {
       const res = chrome.runtime.sendMessage({ type: "openExternal", url });
       if (res && typeof res.catch === "function") res.catch(() => {});
@@ -37,13 +28,10 @@
   };
 
   const findAnchor = (e) => {
-    if (typeof e.composedPath === "function") {
-      const path = e.composedPath();
-      for (let i = 0; i < path.length; i++) {
-        const node = path[i];
-        if (node && node.nodeType === 1 && node.tagName === "A" && typeof node.getAttribute === "function") {
-          return node;
-        }
+    const path = typeof e.composedPath === "function" ? e.composedPath() : null;
+    if (path) {
+      for (const n of path) {
+        if (n && n.nodeType === 1 && n.tagName === "A" && typeof n.getAttribute === "function") return n;
       }
     }
     for (let cur = e.target; cur && cur.nodeType === 1; cur = cur.parentElement) {
@@ -54,16 +42,11 @@
 
   const onLinkClick = (e) => {
     if (!e || e.defaultPrevented || e.altKey) return;
-    if (e.type === "click" && e.button !== 0) return;
-    if (e.type === "auxclick" && e.button !== 1) return;
-
+    if ((e.type === "click" && e.button !== 0) || (e.type === "auxclick" && e.button !== 1)) return;
     const anchor = findAnchor(e);
-    if (!anchor) return;
-    if (typeof anchor.hasAttribute === "function" && anchor.hasAttribute("download")) return;
-
+    if (!anchor || (typeof anchor.hasAttribute === "function" && anchor.hasAttribute("download"))) return;
     const externalUrl = resolveExternalUrl(anchor.getAttribute("href"));
     if (!externalUrl) return;
-
     if (typeof e.preventDefault === "function") e.preventDefault();
     if (typeof e.stopPropagation === "function") e.stopPropagation();
     if (typeof e.stopImmediatePropagation === "function") e.stopImmediatePropagation();
@@ -72,11 +55,9 @@
 
   document.addEventListener("click", onLinkClick, true);
   document.addEventListener("auxclick", onLinkClick, true);
-
   window.addEventListener("message", (e) => {
     if (!e || e.source !== window || e.origin !== location.origin) return;
     if (!e.data || e.data.__glOpenExternal !== 1 || typeof e.data.url !== "string") return;
-    const externalUrl = resolveExternalUrl(e.data.url);
-    if (externalUrl) sendOpenExternal(externalUrl);
+    sendOpenExternal(resolveExternalUrl(e.data.url));
   });
 })();
