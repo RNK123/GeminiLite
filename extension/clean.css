@@ -14,6 +14,11 @@ html:not(.gl-raw-ui) {
   & g1-dynamic-upsell-button,
   & m10n-button,
   & referral-button,
+  & desktop-get-app-button,
+  & .mavatar-signed-in-get-app-button-container,
+  & .mavatar-get-app-button,
+  & .mavatar-get-app-icon-button,
+  & .mavatar-download-button,
   & .new-badge,
   & hallucination-disclaimer,
   & .hallucination-disclaimer,
@@ -51,6 +56,8 @@ html:not(.gl-raw-ui) {
   & [data-test-id="soft-badge-dot-inline"],
   & [data-test-id="soft-badge-dot-inline-leading"],
   & [data-test-id="get-app-banner"],
+  & [data-test-id="get-app-button"],
+  & [data-test-id="mobile-tool-upgrade-banner"],
   & [data-test-id="llm-history-import-banner"],
   & [data-test-id="pup-user-banner"],
   & [data-test-id="free-edu-data-protection-banner"],
@@ -308,6 +315,7 @@ html:not(.gl-raw-ui) {
   }
 
   & .mat-mdc-menu-panel,
+  & mat-bottom-sheet-container,
   & gem-menu,
   & .glass-menu .submenu-container > gem-menu,
   & .glass-menu.cdk-overlay-pane > div:not(.submenu-scrim),

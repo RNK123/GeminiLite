@@ -40,7 +40,8 @@
     "SIDE-NAV-ACTIVITY-BUTTON",
     "G1-DYNAMIC-UPSELL-BUTTON",
     "M10N-BUTTON",
-    "REFERRAL-BUTTON"
+    "REFERRAL-BUTTON",
+    "DESKTOP-GET-APP-BUTTON"
   ]);
   const SHARED_NAV_TAGS = [
     ...ALWAYS_HIDE_NAV_TAGS,
@@ -49,7 +50,7 @@
     "SIDE-NAV-ENTRY-BUTTON"
   ];
   const NAV_ROW_TAGS = new Set([...SHARED_NAV_TAGS, "MAT-LIST-ITEM", "LI"]);
-  const NAV_ITEM_TAGS = new Set([...SHARED_NAV_TAGS, "A", "BUTTON", "GEM-ICON-BUTTON"]);
+  const NAV_ITEM_TAGS = new Set([...SHARED_NAV_TAGS, "A", "BUTTON", "GEM-BUTTON", "GEM-ICON-BUTTON"]);
   const SKIP_SUBTREE_TAGS = new Set([
     "CONVERSATIONS-LIST", "MESSAGE-CONTENT", "MODEL-RESPONSE", "USER-QUERY",
     "RESPONSE-CONTAINER", "MARKDOWN", "CODE-BLOCK", "XAP-CODE-EDITOR", "PRE",
@@ -71,8 +72,8 @@
 
   const NAV_ROOT_SEL = 'bard-sidenav, side-navigation-v2, mat-sidenav, nav, [role="navigation"]';
   const HEADER_SEL = 'header, top-bar-actions, [role="banner"]';
-  const MENU_PANEL_SEL = '[role="menu"], .mat-mdc-menu-panel, gem-menu';
-  const MENU_ITEM_SEL = '[role="menuitem"], .mat-mdc-menu-item, a[mat-menu-item], button[mat-menu-item], gem-menu-item';
+  const MENU_PANEL_SEL = '[role="menu"], .mat-mdc-menu-panel, gem-menu, .mobile-settings-and-help-menu, mat-bottom-sheet-container';
+  const MENU_ITEM_SEL = '[role="menuitem"], .mat-mdc-menu-item, a[mat-menu-item], button[mat-menu-item], gem-menu-item, mat-list-item, .mat-mdc-list-item, a[mat-list-item], button[mat-list-item]';
   const DISCLAIMER_SEL = 'hallucination-disclaimer, .disclaimer-container, .bottom-disclaimer, [data-test-id*="disclaimer"]';
   const DISCLAIMER_OR_INPUT_SEL = DISCLAIMER_SEL + ", input-area-v2, input-container";
 
@@ -86,14 +87,20 @@
     "side-nav-sparkle-button", "project-item-button-gem", "personal-context-button",
     "mobile-personal-context-button", "projects-side-nav-entry-button",
     "desktop-usage-metrics-button", "mobile-usage-metrics-button", "desktop-theme-menu-button",
-    "desktop-manage-subscription-button", "mobile-manage-subscription-button"
+    "desktop-manage-subscription-button", "mobile-manage-subscription-button",
+    "mobile-open-settings"
   ]);
   const HIDE_LABELS = new Set([
     "étudiants", "students", "images", "vidéos", "videos", "bibliothèque", "library",
     "mes contenus", "my stuff", "labs", "personnaliser", "personalize", "customize", "gems",
     "activité", "activity", "activité dans les applications gemini", "gemini apps activity",
     "code", "coder", "aide", "help", "envoyer des commentaires", "send feedback",
-    "mises à jour", "updates", "pour les entreprises", "for business"
+    "mises à jour", "updates", "pour les entreprises", "for business",
+    "à propos de gemini", "about gemini", "abonnements", "subscriptions",
+    "télécharger l'appli", "télécharger l’appli", "télécharger l'application", "télécharger l’application",
+    "télécharger l'appli gemini", "télécharger l’appli gemini", "appli gemini",
+    "get app", "get the app", "download app", "download the app",
+    "download gemini app", "get gemini app", "gemini app"
   ]);
   const PROTECT_ICONS = new Set([
     "menu", "menu_open", "side_nav", "side_nav_collapse", "side_nav_expand",
@@ -107,7 +114,7 @@
     "collections_bookmark", "perm_media", "photo_library", "image_create", "school",
     "science", "experiment", "biotech", "google_labs", "movie", "video_library", "smart_display",
     "hexagon", "diamond", "gems", "tune", "palette", "auto_awesome_mosaic",
-    "extension", "campaign", "enterprise"
+    "extension", "campaign", "enterprise", "download", "get_app", "install_mobile"
   ]);
   const HIDE_NON_SETTINGS_MENU_LABELS = new Set([
     "activité", "activité dans les applications gemini", "gemini apps activity"
@@ -122,9 +129,9 @@
   const PROTECT_LABEL_RE =
     /paramètres|settings|nouvelle|new chat|rechercher|search|menu principal|main menu|barre latérale|sidebar|développer|réduire|collapse|expand|temporaire|temporary|gérer l['’]abonnement|manage subscription/i;
   const HIDE_META_RE =
-    /(?:^|[^\p{L}\p{N}_])(étudiants|students|bibliothèque|library|mes contenus|my stuff|labs|personnaliser|personalize|customize|gems|activité|activity|vidéos|videos|images|envoyer des commentaires|send feedback|pour les entreprises|for business)(?=$|[^\p{L}\p{N}_])/iu;
+    /(?:^|[^\p{L}\p{N}_])(étudiants|students|bibliothèque|library|mes contenus|my stuff|labs|personnaliser|personalize|customize|gems|activité|activity|vidéos|videos|images|envoyer des commentaires|send feedback|pour les entreprises|for business|à propos de gemini|about gemini|télécharger l['’]appli(?:cation)?|appli gemini|get (?:the )?(?:gemini )?app|download (?:the )?(?:gemini )?app)(?=$|[^\p{L}\p{N}_])/iu;
   const HIDE_TESTID_RE =
-    /activity|my-stuff|mystuff|library|student|labs|personalize|customize|gems|bot-list|upsell|upgrade|promo|media-library|explore-gems|images-side-nav|videos-side-nav|learn-side-nav|your-day-side-nav|agent-all-tasks-side-nav|agent-schedules-side-nav|try-bard-advanced-button|personal-intelligence-button|help-and-support|send-feedback|gemini-enterprise|gemini-developer|side-nav-sparkle-badge|import-hub-settings|notebook-lm/i;
+    /activity|my-stuff|mystuff|library|student|labs|personalize|customize|gems|bot-list|upsell|upgrade|promo|media-library|explore-gems|images-side-nav|videos-side-nav|learn-side-nav|your-day-side-nav|agent-all-tasks-side-nav|agent-schedules-side-nav|try-bard-advanced-button|personal-intelligence-button|help-and-support|send-feedback|gemini-enterprise|gemini-developer|side-nav-sparkle-badge|import-hub-settings|notebook-lm|get-app|download-app|open-gemini-app|open-about-gemini|open-for-business|open-subscriptions|tool-upgrade-banner/i;
   const HIDE_HREF_RE =
     /\/(mystuff|library|students|labs|images|videos|personalize|gems|code|customize|business|learning)(\/|$|\?)/i;
   const LOCATION_BTN_RE = /mettre à jour la position|update location/i;
@@ -150,9 +157,16 @@
   const isHeaderEl = (el) => HEADER_TAGS.has(el.tagName) || el.getAttribute("role") === "banner";
   const isNavItem = (el) =>
     NAV_ITEM_TAGS.has(el.tagName) || el.getAttribute("role") === "button" || hasClass(el, "mat-mdc-list-item");
-  const isNavRow = (el) => NAV_ROW_TAGS.has(el.tagName) || hasClass(el, "side-nav-entry-container");
+  const isNavRow = (el) =>
+    NAV_ROW_TAGS.has(el.tagName) ||
+    hasClass(el, "side-nav-entry-container") ||
+    hasClass(el, "mavatar-signed-in-get-app-button-container");
   const isMenuPanel = (el) =>
-    el.tagName === "GEM-MENU" || el.getAttribute("role") === "menu" || hasClass(el, "mat-mdc-menu-panel");
+    el.tagName === "GEM-MENU" ||
+    el.tagName === "MAT-BOTTOM-SHEET-CONTAINER" ||
+    el.getAttribute("role") === "menu" ||
+    hasClass(el, "mat-mdc-menu-panel") ||
+    hasClass(el, "mobile-settings-and-help-menu");
   const isSubmenuBoundary = (el) =>
     isMenuPanel(el) || hasClass(el, "submenu-container") || hasClass(el, "mobile-submenu-container");
 
@@ -413,12 +427,24 @@
     return fallbackItem;
   }
 
+  const GET_APP_CLASSES = [
+    "mavatar-signed-in-get-app-button-container",
+    "mavatar-get-app-button",
+    "mavatar-get-app-icon-button",
+    "mavatar-download-button"
+  ];
+
   function processNavEl(el) {
     if (isHidden(el)) return true;
     const row = resolveNavRow(el);
     if (!row) return false;
 
-    if (ALWAYS_HIDE_NAV_TAGS.has(el.tagName) || ALWAYS_HIDE_NAV_TAGS.has(row.tagName)) {
+    if (
+      ALWAYS_HIDE_NAV_TAGS.has(el.tagName) ||
+      ALWAYS_HIDE_NAV_TAGS.has(row.tagName) ||
+      hasAnyClass(el.classList, GET_APP_CLASSES) ||
+      hasAnyClass(row.classList, GET_APP_CLASSES)
+    ) {
       hideEl(row);
       return true;
     }
@@ -513,8 +539,8 @@
     for (let cur = item; cur && cur.nodeType === 1 && cur !== panel; cur = cur.parentElement) {
       if (cur !== item && isSubmenuBoundary(cur)) break;
       const tag = cur.tagName;
-      if (tag === "LI" || tag === "GEM-MENU-ITEM" || tag === "KEYBOARD-SHORTCUTS-SETTINGS-MENU-ITEM") return cur;
-      if (cur.getAttribute("role") === "menuitem" || hasClass(cur, "mat-mdc-menu-item")) fallback = cur;
+      if (tag === "LI" || tag === "GEM-MENU-ITEM" || tag === "KEYBOARD-SHORTCUTS-SETTINGS-MENU-ITEM" || tag === "MAT-LIST-ITEM") return cur;
+      if (cur.getAttribute("role") === "menuitem" || hasClass(cur, "mat-mdc-menu-item") || hasClass(cur, "mat-mdc-list-item")) fallback = cur;
     }
     return fallback;
   }

@@ -926,6 +926,105 @@ test("clean.js: header Google Apps host guard, submenu preservation & non-settin
   assert(isHidden(actItem), "Non-settings menu 'Activité' must be hidden");
 });
 
+test("clean.js & clean.css: narrow/mobile viewport sidebar clutter & mobile settings bottom sheet", () => {
+  const css = readExt("clean.css");
+  for (const sel of [
+    "desktop-get-app-button",
+    ".mavatar-signed-in-get-app-button-container",
+    ".mavatar-get-app-button",
+    ".mavatar-get-app-icon-button",
+    ".mavatar-download-button",
+    '[data-test-id="get-app-button"]',
+    '[data-test-id="mobile-tool-upgrade-banner"]'
+  ]) {
+    assert(css.includes(sel), `clean.css must hide narrow/mobile clutter selector: ${sel}`);
+  }
+
+  const html = el("html");
+  const body = el("body");
+  html.appendChild(body);
+
+  // Narrow/mobile sidebar footer (mavatar) with Settings gear (keep) + Télécharger l'appli (hide)
+  const settingsGear = el("gem-icon-button", { "aria-label": "Paramètres" }, ["mavatar-settings-button"],
+    el("button", {}, [], el("mat-icon", { fonticon: "settings" }))
+  );
+  const footerRow = el("div", {}, ["mavatar-footer-row"],
+    el("div", {}, ["mavatar-user-info"], "Eren"),
+    el("div", {}, ["mavatar-settings-button-wrapper"], settingsGear)
+  );
+  const getAppBtn = el("gem-button", {}, ["gds-body-m", "mavatar-get-app-button"],
+    el("button", {}, [], el("mat-icon", { fonticon: "download" }), "Télécharger l'appli")
+  );
+  const getAppContainer = el("div", {}, ["mavatar-signed-in-get-app-button-container"], getAppBtn);
+  const downloadIconBtn = el("gem-icon-button", { "aria-label": "Appli Gemini" }, ["mavatar-download-button"],
+    el("button", {}, [], el("mat-icon", { fonticon: "download" }))
+  );
+  const desktopGetApp = el("desktop-get-app-button", { "data-test-id": "get-app-button" }, [],
+    el("button", {}, [], "Get app")
+  );
+
+  // Narrow/mobile signed-out & overflow nav items
+  const mobileAbout = el("gem-nav-list-item", { "data-test-id": "mobile-open-about-gemini" }, ["is-mobile"],
+    el("button", {}, [], "À propos de Gemini")
+  );
+  const mobileBiz = el("gem-nav-list-item", { "data-test-id": "mobile-open-for-business" }, ["is-mobile"],
+    el("button", {}, [], "Pour les entreprises")
+  );
+  const mobileSubs = el("gem-nav-list-item", { "data-test-id": "mobile-open-subscriptions" }, ["is-mobile"],
+    el("button", {}, [], "Abonnements")
+  );
+  const mobileOpenApp = el("gem-nav-list-item", { "data-test-id": "mobile-open-gemini-app" }, ["is-mobile"],
+    el("button", {}, [], "Télécharger l'appli Gemini")
+  );
+  const mobileSettings = el("gem-nav-list-item", { "data-test-id": "mobile-open-settings" }, ["is-mobile"],
+    el("button", {}, [], "Paramètres")
+  );
+
+  const sidenav = el("side-navigation-v2", {}, ["enable-mweb-nav-improvements"],
+    mobileAbout, mobileBiz, mobileSubs, mobileOpenApp, mobileSettings,
+    footerRow, getAppContainer, downloadIconBtn, desktopGetApp
+  );
+
+  // Mobile settings bottom sheet (mat-bottom-sheet-container / .mobile-settings-and-help-menu)
+  const mobCtx = el("mat-list-item", { "data-test-id": "mobile-personal-context-button" }, ["mat-mdc-list-item"], "Contexte personnel");
+  const mobUsage = el("mat-list-item", { "data-test-id": "mobile-usage-metrics-button" }, ["mat-mdc-list-item"], "Limites d'utilisation");
+  const mobSub = el("mat-list-item", { "data-test-id": "mobile-manage-subscription-button" }, ["mat-mdc-list-item"], "Gérer l'abonnement");
+  const mobActivity = el("mat-list-item", { "data-test-id": "mobile-bard-activity-control" }, ["mat-mdc-list-item"], "Activité");
+  const mobFeedback = el("mat-list-item", { "data-test-id": "mobile-send-feedback-button" }, ["mat-mdc-list-item"], "Envoyer des commentaires");
+  const mobDivider = el("mat-divider");
+  const themeDarkOpt = el("div", { role: "option", "data-test-id": "mobile-theme-dark" }, [], "Sombre");
+  const themeListbox = el("div", { role: "listbox" }, ["mobile-settings-and-help-menu"], themeDarkOpt);
+  const bottomSheet = el("mat-bottom-sheet-container", {}, [],
+    el("div", {}, ["mobile-settings-and-help-menu"], mobCtx, mobUsage, mobSub, mobDivider, mobActivity, mobFeedback),
+    themeListbox
+  );
+
+  const overlay = el("div", {}, ["cdk-overlay-container"], bottomSheet);
+  body.appendChild(sidenav);
+  body.appendChild(overlay);
+
+  createCleanEnv(html);
+
+  assert(isHidden(getAppContainer), "mavatar-signed-in-get-app-button-container ('Télécharger l'appli') must be hidden");
+  assert(isHidden(downloadIconBtn), "mavatar-download-button must be hidden");
+  assert(isHidden(desktopGetApp), "desktop-get-app-button must be hidden");
+  assert(isHidden(mobileAbout), "mobile-open-about-gemini must be hidden");
+  assert(isHidden(mobileBiz), "mobile-open-for-business must be hidden");
+  assert(isHidden(mobileSubs), "mobile-open-subscriptions must be hidden");
+  assert(isHidden(mobileOpenApp), "mobile-open-gemini-app must be hidden");
+  assert(!isHidden(mobileSettings), "mobile-open-settings must stay visible");
+  assert(!isHidden(footerRow), "mavatar-footer-row must stay visible");
+  assert(!isHidden(settingsGear), "mavatar-settings-button gear must stay visible");
+
+  assert(!isHidden(mobCtx), "Mobile settings: Contexte personnel kept");
+  assert(!isHidden(mobUsage), "Mobile settings: Limites d'utilisation kept");
+  assert(!isHidden(mobSub), "Mobile settings: Gérer l'abonnement kept");
+  assert(!isHidden(themeDarkOpt), "Mobile settings: Theme listbox option kept");
+  assert(isHidden(mobActivity), "Mobile settings: Activité hidden");
+  assert(isHidden(mobFeedback), "Mobile settings: Envoyer des commentaires hidden");
+  assert(isHidden(mobDivider), "Mobile settings: divider hidden");
+});
+
 test("clean.js: disclaimer guards, skip subtrees, sidebar transition deferral & live mutations", () => {
   const html = el("html");
   const body = el("body");
