@@ -1,13 +1,14 @@
 # HANDOFF — GeminiLite
 
 ## Done
-- Audited and removed latency-hiding hacks, speculative preloading, and silent security trade-offs (`-318` net lines):
-  - `extension/perf.js`: removed `pointerdown` early-click hijacking and speculative `<link rel="preconnect">` injection; kept telemetry/Clearcut neutralization, `NoopObserver`, `primes-tracing` block, `prefers-reduced-motion`, and external link routing.
-  - `extension/clean.js`: removed 340 ms `sidenavAnimatingUntil` MutationObserver freeze (eliminating artificial cleanup lag on sidebar open).
-  - `src/helium.rs`: removed `NetworkServiceInProcess2` / `NetworkServiceOutOfProcess` overrides (restoring full Chromium network-process sandboxing), `SimpleCachePrefetchExperiment2`, and `--origin-to-force-quic-on=...`; kept persistent 256 MiB disk cache, direct `execve`, `--ui-toolkit=fallback` + PortalTheme, `--process-per-site`, and browser-chrome feature stripping.
-  - `src/prefs.rs`: removed `"net":{"network_prediction_options":0}` patching; kept uBlock Origin disablement in isolated profile.
-  - `Makefile`: stopped writing Wayland-incompatible Vulkan flags on `make install`.
-- Measured Helium cold boot (5 alternating runs via `bench-run`): **75.5 ms** before vs **77.0 ms** after (+1.5 ms, confirming the removed flags/sandbox bypass had negligible real benefit).
+- Removed latency-hiding hacks, speculative prefetch flags, and network sandbox bypass (`ada2745`, `-316` net lines).
+- Profiled launcher, Blink style recalc, and extension JS hot paths and implemented real, measured optimizations:
+  - `extension/clean.css`: flattened `[data-test-id]:is(...)` and `:is(bard-sidenav, side-navigation-v2)` / `:is(a, button)` wrappers so Blink's `RuleSet` bucketing and ancestor Bloom filter (`FastRejectSelector`) reject non-matching chat elements in O(1), and removed redundant `:has(...)` rules already handled by `clean.js`.
+  - `extension/perf.js`: added O(1) fast-bail in `isBlockedUrl` for non-HTTP(S) URIs (`data:`, `blob:`) and Gemini's hot streaming RPC path (`/_/BardChatUi/data/`).
+- Verified Blink `RecalcStyleDuration` (3 alternating runs via `bench-run`, 4,000-node Gemini-like DOM):
+  - 5× initial render: **49.9 ms → 26.0 ms (-48% / 1.92× faster)**
+  - 20× full-doc recalc: **168.2 ms → 65.4 ms (-61% / 2.57× faster)**
+- Measured Rust launcher (`gemini-lite --close` with KWin D-Bus): **1.17 ms** median; `clean.js` fullPass: **4.2 ms** (500 streaming mutations: **2.0 ms**).
 
 ## Current state
 - `bg-build make check`: **0 clippy warnings**, JS/JSON syntax OK.

@@ -99,8 +99,18 @@
 
   const toUrlString = (v) => (typeof v === "string" ? v : v ? String(v) : "");
   const isBlockedUrl = (url) => {
-    if (typeof url !== "string" || url.length === 0) return false;
-    if (url.charCodeAt(0) === 47 && url.charCodeAt(1) !== 47) return REL_BLOCK_RE.test(url);
+    if (typeof url !== "string" || url.length < 8) return false;
+    const c0 = url.charCodeAt(0);
+    if (c0 === 47) {
+      if (url.charCodeAt(1) !== 47) {
+        if (url.startsWith("/_/BardChatUi/data/")) return false;
+        return REL_BLOCK_RE.test(url);
+      }
+      return ABS_BLOCK_RE.test(url);
+    }
+    // Fast-bail on non-http(s) schemes (data:, blob:, etc.) and hot Gemini streaming RPCs.
+    if (c0 !== 104 && c0 !== 72) return false;
+    if (url.startsWith("https://gemini.google.com/_/BardChatUi/data/")) return false;
     return ABS_BLOCK_RE.test(url);
   };
   const isClearcutLogUrl = (url) => CLEARCUT_LOG_RE.test(url);
