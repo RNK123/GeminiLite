@@ -4,10 +4,6 @@
 
   let cachedDocEl = document.documentElement;
   const docEl = () => cachedDocEl || (cachedDocEl = document.documentElement);
-  const now =
-    typeof performance === "object" && performance && typeof performance.now === "function"
-      ? () => performance.now()
-      : () => Date.now();
   const isRawUi = () => {
     const de = docEl();
     return !!(de && de.classList.contains("gl-raw-ui"));
@@ -33,11 +29,9 @@
   const disclaimerSigCache = new WeakMap();
   const menuSigCache = new WeakMap();
   const observedTextRoots = new WeakSet();
-  const observedSidenavs = new WeakSet();
   const descStack = [];
 
-  const SIDENAV_OBS_TAGS = new Set(["BARD-SIDENAV", "SIDE-NAVIGATION-V2", "MAT-SIDENAV"]);
-  const NAV_ROOT_TAGS = new Set([...SIDENAV_OBS_TAGS, "NAV"]);
+  const NAV_ROOT_TAGS = new Set(["BARD-SIDENAV", "SIDE-NAVIGATION-V2", "MAT-SIDENAV", "NAV"]);
   const HEADER_TAGS = new Set(["HEADER", "TOP-BAR-ACTIONS"]);
   const ALWAYS_HIDE_NAV_TAGS = new Set([
     "MY-STUFF-SIDE-NAV-ENTRY-BUTTON",
@@ -68,15 +62,11 @@
   const INPUT_TAGS = new Set(["INPUT-AREA-V2", "INPUT-CONTAINER"]);
   const LOCATION_TAGS = new Set(["LOCATION-FOOTER", "SIDE-NAV-LOCATION-FOOTER"]);
   const UPSELL_TAGS = new Set(["UPSELL-BUTTON", "G1-DYNAMIC-UPSELL-BUTTON", "M10N-BUTTON", "REFERRAL-BUTTON"]);
-  const SIDENAV_TOGGLE_TAGS = new Set(["CHAT-APP-SIDE-NAV-MENU-BUTTON", "SIDE-NAV-TOGGLE-BUTTON"]);
 
   const ICON_CLASSES = ["mat-icon", "google-symbols", "material-icons", "material-symbols-outlined"];
   const RIPPLE_CLASSES = [
     "mat-ripple-element", "mat-mdc-button-ripple", "mat-mdc-button-persistent-ripple",
     "mdc-button__ripple", "mdc-icon-button__ripple", "mat-mdc-focus-indicator", "mat-mdc-button-touch-target"
-  ];
-  const SIDENAV_TOGGLE_CLASSES = [
-    "side-nav-menu-button", "close-sidenav-button", "close-sidenav-button-desktop", "close-sidenav-button-mobile"
   ];
 
   const NAV_ROOT_SEL = 'bard-sidenav, side-navigation-v2, mat-sidenav, nav, [role="navigation"]';
@@ -88,7 +78,6 @@
 
   const GOOGLE_APPS_RE = /applications google|google apps/i;
   const GOOGLE_ACCOUNT_RE = /compte google|google account/i;
-  const SIDENAV_TOGGLE_RE = /menu principal|main menu|barre latérale|sidebar|développer|réduire|collapse|expand/i;
   const ACCOUNT_GUARD_SEL = 'img, [href*="accounts.google.com"], iframe[src*="/widget/account"]';
   const ACCOUNT_WIDGET_SEL =
     '[href*="accounts.google.com"], iframe[src*="/widget/account"], img[src*="googleusercontent.com"], a[aria-label*="Compte Google" i], button[aria-label*="Compte Google" i], a[aria-label*="Google Account" i], button[aria-label*="Google Account" i]';
@@ -701,17 +690,13 @@
     }
   }
 
-  const SIDENAV_TRANSITION_MS = 340;
   const ZONE_OTHER = 0, ZONE_SKIP = 1, ZONE_OVERLAY = 2, ZONE_NAV = 3, ZONE_HEADER = 4, ZONE_DISCLAIMER = 5;
 
-  let sidenavAttrObs = null;
-  let sidenavAnimatingUntil = 0;
-  let sidenavFlushTimer = 0;
-  let deferredNav = false, deferredHeader = false, deferredDisclaimer = false, domDirty = false;
+  let domDirty = false;
 
   const navBatch = [], headerBatch = [], walkPath = [];
   const zoneCache = new Map(), matchedCache = new Map();
-  const mutFlags = { overlay: false, disclaimer: false, sidenavCheck: false };
+  const mutFlags = { overlay: false, disclaimer: false };
 
   window.addEventListener(
     "keydown",
@@ -722,79 +707,17 @@
         if (!de) return;
         const isRaw = de.classList.toggle("gl-raw-ui");
         try { localStorage.setItem("gl_raw_ui", isRaw ? "1" : "0"); } catch (_) {}
-        if (!isRaw) { sidenavAnimatingUntil = 0; fullPass(); }
+        if (!isRaw) fullPass();
       }
     },
     true
   );
 
   function cleanAllNavs() {
-    observeSidenavs();
     const roots = topLevelNodes(document.querySelectorAll(NAV_ROOT_SEL));
     for (let i = 0; i < roots.length; i++) {
       observeTextRoot(roots[i]);
       walkNav(roots[i]);
-    }
-  }
-
-  function flushAfterTransition() {
-    sidenavFlushTimer = 0;
-    if (isRawUi()) return;
-    if (now() < sidenavAnimatingUntil) { armSidenavFlush(); return; }
-    const doNav = deferredNav, doHeader = deferredHeader, doDisclaimer = deferredDisclaimer;
-    deferredNav = deferredHeader = deferredDisclaimer = false;
-    if (doNav) cleanAllNavs();
-    if (doHeader) cleanHeader();
-    if (doDisclaimer) cleanDisclaimer(true);
-  }
-
-  function armSidenavFlush() {
-    if (sidenavFlushTimer) clearTimeout(sidenavFlushTimer);
-    sidenavFlushTimer = setTimeout(flushAfterTransition, Math.max(16, Math.ceil(sidenavAnimatingUntil - now()) + 16));
-  }
-
-  function beginSidenavTransition(markNav) {
-    sidenavAnimatingUntil = now() + SIDENAV_TRANSITION_MS;
-    if (markNav) deferredNav = true;
-    armSidenavFlush();
-  }
-
-  function isSidenavToggleTarget(el) {
-    for (let cur = el, d = 0; cur && cur.nodeType === 1 && d < 6; cur = cur.parentElement, d++) {
-      const tag = cur.tagName;
-      if (tag === "A" || tag === "MAIN" || SKIP_SUBTREE_TAGS.has(tag) || INPUT_TAGS.has(tag)) return false;
-      if (SIDENAV_TOGGLE_TAGS.has(tag) || hasAnyClass(cur.classList, SIDENAV_TOGGLE_CLASSES)) return true;
-      if (tag === "BUTTON" || cur.getAttribute("role") === "button") {
-        const tid = (cur.getAttribute("data-test-id") || "").toLowerCase();
-        if (tid.indexOf("side-nav-menu") !== -1 || tid.indexOf("sidenav-menu") !== -1 || tid === "main-menu-button") return true;
-        const aria = cur.getAttribute("aria-label");
-        if (aria && SIDENAV_TOGGLE_RE.test(aria)) return true;
-      }
-    }
-    return false;
-  }
-
-  window.addEventListener(
-    "pointerdown",
-    (e) => { if (e.button === 0 && !isRawUi() && isSidenavToggleTarget(e.target)) beginSidenavTransition(true); },
-    { capture: true, passive: true }
-  );
-
-  function observeSidenav(nav) {
-    if (!nav || observedSidenavs.has(nav)) return;
-    observedSidenavs.add(nav);
-    if (!sidenavAttrObs) {
-      sidenavAttrObs = new MutationObserver(() => { if (!isRawUi()) beginSidenavTransition(true); });
-    }
-    sidenavAttrObs.observe(nav, { attributes: true, attributeFilter: ["aria-expanded", "class"] });
-  }
-
-  function observeSidenavs(scope) {
-    const root = scope && scope.nodeType === 1 ? scope : document;
-    if (root !== document && SIDENAV_OBS_TAGS.has(root.tagName)) observeSidenav(root);
-    if (root.querySelectorAll) {
-      const found = root.querySelectorAll("bard-sidenav, side-navigation-v2, mat-sidenav");
-      for (let i = 0; i < found.length; i++) observeSidenav(found[i]);
     }
   }
 
@@ -904,7 +827,6 @@
             queueNavHost(target, false);
           }
         } else {
-          if (SIDENAV_OBS_TAGS.has(n.tagName)) mutFlags.sidenavCheck = true;
           pushUnique(navBatch, n);
         }
       } else if (n.nodeType === 3) {
@@ -922,7 +844,7 @@
           state.cachedOverlay = n; observeTextRoot(n); mutFlags.overlay = true; continue;
         }
         if (isMenuPanel(n)) { observeTextRoot(n); mutFlags.overlay = true; continue; }
-        if (isNavRoot(n)) { mutFlags.sidenavCheck = true; observeTextRoot(n); pushUnique(navBatch, n); continue; }
+        if (isNavRoot(n)) { observeTextRoot(n); pushUnique(navBatch, n); continue; }
         if (isHeaderEl(n)) { state.cachedHeader = n; observeTextRoot(n); pushUnique(headerBatch, n); continue; }
         if (isDisclaimerNode(n)) { hideEl(n); continue; }
         if (n.childElementCount === 0) {
@@ -932,10 +854,7 @@
         if (!mutFlags.overlay && n.querySelector(MENU_PANEL_SEL)) mutFlags.overlay = true;
 
         const navs = topLevelNodes(n.querySelectorAll(NAV_ROOT_SEL));
-        if (navs.length > 0) {
-          mutFlags.sidenavCheck = true;
-          for (let k = 0; k < navs.length; k++) { observeTextRoot(navs[k]); pushUnique(navBatch, navs[k]); }
-        }
+        for (let k = 0; k < navs.length; k++) { observeTextRoot(navs[k]); pushUnique(navBatch, navs[k]); }
         const hdrs = topLevelNodes(n.querySelectorAll(HEADER_SEL));
         for (let k = 0; k < hdrs.length; k++) { observeTextRoot(hdrs[k]); pushUnique(headerBatch, hdrs[k]); }
 
@@ -958,7 +877,6 @@
         for (let i = 0; i < topNavs.length; i++) {
           const x = topNavs[i];
           if (isHidden(x)) continue;
-          if (mutFlags.sidenavCheck) observeSidenavs(x);
           walkNav(x);
         }
       } finally {
@@ -984,8 +902,7 @@
 
     const onMutations = (mutations) => {
       if (isRawUi()) return;
-      const deferDom = sidenavAnimatingUntil > 0 && now() < sidenavAnimatingUntil;
-      mutFlags.overlay = mutFlags.disclaimer = mutFlags.sidenavCheck = false;
+      mutFlags.overlay = mutFlags.disclaimer = false;
 
       const useCache = mutations.length > 1;
       try {
@@ -1017,13 +934,6 @@
           if (zone === ZONE_HEADER && type === "childList" && !hasRelevant(added, isRippleOrDecor)) continue;
 
           domDirty = true;
-          if (deferDom) {
-            if (zone === ZONE_NAV) deferredNav = true;
-            else if (zone === ZONE_HEADER) deferredHeader = true;
-            else if (zone === ZONE_DISCLAIMER) deferredDisclaimer = true;
-            else deferredNav = deferredHeader = deferredDisclaimer = true;
-            continue;
-          }
           if (zone === ZONE_HEADER) {
             const hdrTarget = matched || target;
             observeTextRoot(hdrTarget);
@@ -1075,11 +985,6 @@
   function scheduleIdlePass() {
     const run = () => {
       if (isRawUi()) return;
-      if (sidenavAnimatingUntil > 0 && now() < sidenavAnimatingUntil) {
-        deferredNav = deferredHeader = deferredDisclaimer = true;
-        armSidenavFlush();
-        return;
-      }
       if (!domDirty && state.cachedHeader && state.cachedHeader.isConnected && state.cachedInputParent && state.cachedInputParent.isConnected) {
         return;
       }

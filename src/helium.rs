@@ -13,13 +13,9 @@ const HELIUM_WRAPPER: &str = "/opt/helium-browser-bin/helium-wrapper";
 const SYS_FLAGS_CONF: &str = "/etc/helium-browser-flags.conf";
 const GEMINI_URL: &str = "https://gemini.google.com/app";
 const DISK_CACHE_SIZE_BYTES: &str = "268435456";
-const FORCE_QUIC_ORIGINS: &str =
-    "gemini.google.com:443,gemini.gstatic.com:443,www.gstatic.com:443,fonts.gstatic.com:443";
 
 // Vulkan is incompatible with --ozone-platform=wayland in Helium 158; applied on X11 only.
 const GPU_FEATURES: &[&str] = &["Vulkan", "DefaultANGLEVulkan", "VulkanFromANGLE"];
-
-const ISOLATED_ENABLE_FEATURES: &[&str] = &["SimpleCachePrefetchExperiment2"];
 
 // Verified against Helium 0.22.7.1 (Chromium 158): zero dead feature names, zero Gemini UX compromise.
 // Disables browser-chrome bloat & SpareRendererForSitePerProcess (~80 MB idle renderer saved in --app mode).
@@ -407,25 +403,11 @@ fn build_direct_args(
         if !merger.has_prefix("--disk-cache-size=") {
             merger.push_unique(&format!("--disk-cache-size={DISK_CACHE_SIZE_BYTES}"));
         }
-        if !merger.has_prefix("--origin-to-force-quic-on=") {
-            merger.push_unique(&format!("--origin-to-force-quic-on={FORCE_QUIC_ORIGINS}"));
-        }
         for flag in ISOLATED_COLD_START_FLAGS {
             merger.push_unique(flag);
         }
         for feat in ISOLATED_DISABLE_FEATURES {
             FlagMerger::push_feature_csv(&mut merger.disable_features, feat);
-        }
-        if !FlagMerger::has_feature(&merger.enable_features, "NetworkServiceOutOfProcess")
-            && !FlagMerger::has_feature(&merger.disable_features, "NetworkServiceInProcess2")
-        {
-            FlagMerger::push_feature_csv(&mut merger.enable_features, "NetworkServiceInProcess2");
-            FlagMerger::push_feature_csv(&mut merger.disable_features, "NetworkServiceOutOfProcess");
-        }
-        for feat in ISOLATED_ENABLE_FEATURES {
-            if !FlagMerger::has_feature(&merger.disable_features, feat) {
-                FlagMerger::push_feature_csv(&mut merger.enable_features, feat);
-            }
         }
         if use_wayland
             && portal_theme != PortalTheme::Unavailable
@@ -510,7 +492,11 @@ mod tests {
         assert!(!args.iter().any(|a| a.starts_with("--disk-cache-dir=")));
         assert!(args.contains(&"--disk-cache-size=268435456".to_string()));
         assert!(args.contains(&"--process-per-site".to_string()));
-        assert!(args.contains(&format!("--origin-to-force-quic-on={FORCE_QUIC_ORIGINS}")));
+        assert!(
+            !args
+                .iter()
+                .any(|a| a.starts_with("--origin-to-force-quic-on="))
+        );
         assert!(args.contains(&"--ui-toolkit=fallback".to_string()));
         assert!(args.contains(&"--enable-wayland-ime".to_string()));
         assert!(args.contains(&"--force-dark-mode".to_string()));
@@ -527,10 +513,7 @@ mod tests {
                 .count(),
             1
         );
-        assert!(args.contains(
-            &"--enable-features=CustomFeat,NetworkServiceInProcess2,SimpleCachePrefetchExperiment2"
-                .to_string()
-        ));
+        assert!(args.contains(&"--enable-features=CustomFeat".to_string()));
         assert_eq!(
             args.iter()
                 .filter(|a| a.starts_with("--disable-features="))
@@ -543,7 +526,7 @@ mod tests {
             .unwrap();
         assert!(disabled.contains("ExistingDisabled"));
         assert!(disabled.contains("SpareRendererForSitePerProcess"));
-        assert!(disabled.contains("NetworkServiceOutOfProcess"));
+        assert!(!disabled.contains("NetworkServiceOutOfProcess"));
         for feat in ISOLATED_DISABLE_FEATURES {
             assert!(disabled.contains(feat), "missing disabled feature {feat}");
         }

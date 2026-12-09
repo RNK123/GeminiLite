@@ -50,9 +50,6 @@ install: $(TARGET)
 	    ! grep -q -- "^--ozone-platform=" "$(FLAGS_CONF)" 2>/dev/null; then \
 		printf '%s\n%s\n' "# GeminiLite native Wayland (crisp fractional scaling + 180 Hz frame pacing)" "--ozone-platform-hint=auto" >> "$(FLAGS_CONF)"; \
 	fi
-	@if ! grep -q -- "^--enable-features=" "$(FLAGS_CONF)" 2>/dev/null; then \
-		printf '%s\n%s\n' "# GeminiLite GPU acceleration (RADV Vulkan, matching Brave)" "--enable-features=Vulkan,DefaultANGLEVulkan,VulkanFromANGLE" >> "$(FLAGS_CONF)"; \
-	fi
 	@if ! grep -qxF -- "--enable-gpu-rasterization" "$(FLAGS_CONF)" 2>/dev/null; then \
 		printf '%s\n' "--enable-gpu-rasterization" >> "$(FLAGS_CONF)"; \
 	fi

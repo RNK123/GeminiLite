@@ -1,11 +1,13 @@
 # HANDOFF — GeminiLite
 
 ## Done
-- Minimized codebase size with zero behavioral, performance, security, or UX compromises:
-  - Production code reduced from **5,632** to **4,450** lines (**-1,182 lines / -21.0%**).
-  - `src/`: removed redundant KWin CLI fallback (`src/kwin.rs`), `MethodCall` boilerplate (`src/dbus.rs`), `build_wrapper_args` (`src/helium.rs`), duplicated JSON helpers (`src/native_host.rs` reusing `src/prefs.rs`), and consolidated `config_dir`/`write_atomic` in `src/main.rs`.
-  - `extension/`: unified `clean-core.js` + `clean-dom.js` + `clean.js` into `extension/clean.js` (eliminating `__glClean` bridge), simplified `perf.js`, nested `clean.css` under `html:not(.gl-raw-ui)`, and tightened `background.js` and `links.js`.
-  - Release binary: `421K` (`target/release/gemini-lite`).
+- Audited and removed latency-hiding hacks, speculative preloading, and silent security trade-offs (`-318` net lines):
+  - `extension/perf.js`: removed `pointerdown` early-click hijacking and speculative `<link rel="preconnect">` injection; kept telemetry/Clearcut neutralization, `NoopObserver`, `primes-tracing` block, `prefers-reduced-motion`, and external link routing.
+  - `extension/clean.js`: removed 340 ms `sidenavAnimatingUntil` MutationObserver freeze (eliminating artificial cleanup lag on sidebar open).
+  - `src/helium.rs`: removed `NetworkServiceInProcess2` / `NetworkServiceOutOfProcess` overrides (restoring full Chromium network-process sandboxing), `SimpleCachePrefetchExperiment2`, and `--origin-to-force-quic-on=...`; kept persistent 256 MiB disk cache, direct `execve`, `--ui-toolkit=fallback` + PortalTheme, `--process-per-site`, and browser-chrome feature stripping.
+  - `src/prefs.rs`: removed `"net":{"network_prediction_options":0}` patching; kept uBlock Origin disablement in isolated profile.
+  - `Makefile`: stopped writing Wayland-incompatible Vulkan flags on `make install`.
+- Measured Helium cold boot (5 alternating runs via `bench-run`): **75.5 ms** before vs **77.0 ms** after (+1.5 ms, confirming the removed flags/sandbox bypass had negligible real benefit).
 
 ## Current state
 - `bg-build make check`: **0 clippy warnings**, JS/JSON syntax OK.

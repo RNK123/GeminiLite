@@ -4,14 +4,14 @@ use std::path::Path;
 
 const UBLOCK_EXT_ID: &str = "blockjmkbacgjkknlgpkjjiijinjdanf";
 const UBLOCK_DISABLED_OBJ: &str = r#"{"state":0,"disable_reasons":[1],"preferences":{}}"#;
-const INITIAL_PREFERENCES: &[u8] = br#"{"extensions":{"settings":{"blockjmkbacgjkknlgpkjjiijinjdanf":{"state":0,"disable_reasons":[1],"preferences":{}}}},"net":{"network_prediction_options":0}}"#;
+const INITIAL_PREFERENCES: &[u8] = br#"{"extensions":{"settings":{"blockjmkbacgjkknlgpkjjiijinjdanf":{"state":0,"disable_reasons":[1],"preferences":{}}}}}"#;
 
 /// Prepares an isolated GeminiLite profile before launching Helium:
 /// - Skips all mutations if `SingletonLock` exists (profile currently in use).
 /// - Pre-initializes or atomically patches `Default/Preferences` to disable Helium's
-///   built-in `uBlock Origin` component extension (which otherwise loads 52 MB of data,
-///   runs synchronous `webRequestBlocking` on every Gemini request, and disables Chromium
-///   DNS/TLS network prediction) while leaving all other preferences untouched.
+///   built-in `uBlock Origin` component extension (which otherwise loads 52 MB of data
+///   and runs synchronous `webRequestBlocking` on every Gemini request) while leaving
+///   all other preferences untouched.
 pub fn prepare_isolated_profile(profile_dir: &Path) {
     // Chromium's SingletonLock is typically a dangling symlink, so use symlink_metadata().
     if fs::symlink_metadata(profile_dir.join("SingletonLock")).is_ok() {
@@ -62,9 +62,7 @@ struct Scan {
     extensions: ObjState,
     settings: ObjState,
     ublock: ObjState,
-    net: ObjState,
     ub_fields: [Option<(usize, usize)>; 3],
-    net_pred: Option<(usize, usize)>,
 }
 
 struct Edit {
@@ -87,97 +85,64 @@ fn patch_preferences_bytes(bytes: &[u8]) -> PatchOutcome {
         return PatchOutcome::Untouched;
     };
 
-    let ublock_ok = is_ublock_clean(bytes, scan.ublock, &scan.ub_fields);
-    let net_ok = is_net_clean(bytes, scan.net, scan.net_pred);
-    if ublock_ok && net_ok {
+    if is_ublock_clean(bytes, scan.ublock, &scan.ub_fields) {
         return PatchOutcome::AlreadyClean;
     }
 
-    let mut edits: Vec<Edit> = Vec::with_capacity(6);
-    let mut root_inserts: Vec<Cow<'static, str>> = Vec::with_capacity(2);
+    if matches!(scan.extensions, ObjState::Invalid)
+        || matches!(scan.settings, ObjState::Invalid)
+        || matches!(scan.ublock, ObjState::Invalid)
+    {
+        return PatchOutcome::Untouched;
+    }
 
-    if !ublock_ok {
-        if matches!(scan.extensions, ObjState::Invalid)
-            || matches!(scan.settings, ObjState::Invalid)
-            || matches!(scan.ublock, ObjState::Invalid)
+    let mut edits: Vec<Edit> = Vec::with_capacity(4);
+
+    if let ObjState::Found(ub) = scan.ublock {
+        let mut ub_inserts = String::new();
+        for ((key, val), existing) in [("state", "0"), ("disable_reasons", "[1]"), ("preferences", "{}")]
+            .into_iter()
+            .zip(scan.ub_fields)
         {
-            return PatchOutcome::Untouched;
-        }
-        if let ObjState::Found(ub) = scan.ublock {
-            let mut ub_inserts = String::new();
-            for ((key, val), existing) in [("state", "0"), ("disable_reasons", "[1]"), ("preferences", "{}")]
-                .into_iter()
-                .zip(scan.ub_fields)
-            {
-                if let Some((vs, ve)) = existing {
-                    if trim_ascii(&bytes[vs..ve]) != val.as_bytes() {
-                        edits.push(Edit {
-                            start: vs,
-                            end: ve,
-                            replacement: Cow::Borrowed(val),
-                        });
-                    }
-                } else {
-                    if !ub.empty || !ub_inserts.is_empty() {
-                        ub_inserts.push(',');
-                    }
-                    ub_inserts.push('"');
-                    ub_inserts.push_str(key);
-                    ub_inserts.push_str("\":");
-                    ub_inserts.push_str(val);
+            if let Some((vs, ve)) = existing {
+                if trim_ascii(&bytes[vs..ve]) != val.as_bytes() {
+                    edits.push(Edit {
+                        start: vs,
+                        end: ve,
+                        replacement: Cow::Borrowed(val),
+                    });
                 }
-            }
-            if !ub_inserts.is_empty() {
-                edits.push(insert_into(ub, ub_inserts));
-            }
-        } else if let ObjState::Found(settings) = scan.settings {
-            let prefix = if settings.empty { "" } else { "," };
-            edits.push(insert_into(
-                settings,
-                format!(r#"{prefix}"{UBLOCK_EXT_ID}":{UBLOCK_DISABLED_OBJ}"#),
-            ));
-        } else if let ObjState::Found(ext) = scan.extensions {
-            let prefix = if ext.empty { "" } else { "," };
-            edits.push(insert_into(
-                ext,
-                format!(r#"{prefix}"settings":{{"{UBLOCK_EXT_ID}":{UBLOCK_DISABLED_OBJ}}}"#),
-            ));
-        } else {
-            root_inserts.push(Cow::Owned(format!(
-                r#""extensions":{{"settings":{{"{UBLOCK_EXT_ID}":{UBLOCK_DISABLED_OBJ}}}}}"#
-            )));
-        }
-    }
-
-    if !net_ok {
-        if matches!(scan.net, ObjState::Invalid) {
-            return PatchOutcome::Untouched;
-        }
-        if let ObjState::Found(net) = scan.net {
-            if let Some((vs, ve)) = scan.net_pred {
-                edits.push(Edit {
-                    start: vs,
-                    end: ve,
-                    replacement: Cow::Borrowed("0"),
-                });
             } else {
-                let prefix = if net.empty { "" } else { "," };
-                edits.push(insert_into(net, format!(r#"{prefix}"network_prediction_options":0"#)));
+                if !ub.empty || !ub_inserts.is_empty() {
+                    ub_inserts.push(',');
+                }
+                ub_inserts.push('"');
+                ub_inserts.push_str(key);
+                ub_inserts.push_str("\":");
+                ub_inserts.push_str(val);
             }
-        } else {
-            root_inserts.push(Cow::Borrowed(r#""net":{"network_prediction_options":0}"#));
         }
-    }
-
-    if !root_inserts.is_empty() {
-        let mut chunk = String::new();
-        for item in &root_inserts {
-            if !scan.root.empty || !chunk.is_empty() {
-                chunk.push(',');
-            }
-            chunk.push_str(item);
+        if !ub_inserts.is_empty() {
+            edits.push(insert_into(ub, ub_inserts));
         }
-        edits.push(insert_into(scan.root, chunk));
+    } else if let ObjState::Found(settings) = scan.settings {
+        let prefix = if settings.empty { "" } else { "," };
+        edits.push(insert_into(
+            settings,
+            format!(r#"{prefix}"{UBLOCK_EXT_ID}":{UBLOCK_DISABLED_OBJ}"#),
+        ));
+    } else if let ObjState::Found(ext) = scan.extensions {
+        let prefix = if ext.empty { "" } else { "," };
+        edits.push(insert_into(
+            ext,
+            format!(r#"{prefix}"settings":{{"{UBLOCK_EXT_ID}":{UBLOCK_DISABLED_OBJ}}}"#),
+        ));
+    } else {
+        let prefix = if scan.root.empty { "" } else { "," };
+        edits.push(insert_into(
+            scan.root,
+            format!(r#"{prefix}"extensions":{{"settings":{{"{UBLOCK_EXT_ID}":{UBLOCK_DISABLED_OBJ}}}}}"#),
+        ));
     }
 
     edits.sort_unstable_by_key(|e| e.start);
@@ -218,11 +183,6 @@ fn is_ublock_clean(bytes: &[u8], ub: ObjState, fields: &[Option<(usize, usize)>;
         return false;
     }
     fields[2].is_none_or(|span| is_empty_object(bytes, span))
-}
-
-fn is_net_clean(bytes: &[u8], net: ObjState, pred: Option<(usize, usize)>) -> bool {
-    matches!(net, ObjState::Found(_))
-        && pred.is_some_and(|(s, e)| trim_ascii(&bytes[s..e]) == b"0")
 }
 
 // ---------------------------------------------------------------------------
@@ -435,41 +395,35 @@ fn scan_root(bytes: &[u8]) -> Option<Scan> {
     let mut extensions = ObjState::Missing;
     let mut settings = ObjState::Missing;
     let mut ublock = ObjState::Missing;
-    let mut net = ObjState::Missing;
     let mut ub_fields = [None; 3];
-    let mut net_pred = None;
 
-    let root = scan_object(bytes, start, 0, |key, vs, d| match key {
-        b"extensions" => scan_child_obj(bytes, vs, d, &mut extensions, |k, vs, d| {
-            if k == b"settings" {
-                scan_child_obj(bytes, vs, d, &mut settings, |k, vs, d| {
-                    if k == UBLOCK_EXT_ID.as_bytes() {
-                        scan_child_obj(bytes, vs, d, &mut ublock, |k, vs, d| {
-                            let ve = parse_value(bytes, vs, d)?;
-                            match k {
-                                b"state" => ub_fields[0] = Some((vs, ve)),
-                                b"disable_reasons" => ub_fields[1] = Some((vs, ve)),
-                                b"preferences" => ub_fields[2] = Some((vs, ve)),
-                                _ => {}
-                            }
-                            Some(ve)
-                        })
-                    } else {
-                        parse_value(bytes, vs, d)
-                    }
-                })
-            } else {
-                parse_value(bytes, vs, d)
-            }
-        }),
-        b"net" => scan_child_obj(bytes, vs, d, &mut net, |k, vs, d| {
-            let ve = parse_value(bytes, vs, d)?;
-            if k == b"network_prediction_options" {
-                net_pred = Some((vs, ve));
-            }
-            Some(ve)
-        }),
-        _ => parse_value(bytes, vs, d),
+    let root = scan_object(bytes, start, 0, |key, vs, d| {
+        if key == b"extensions" {
+            scan_child_obj(bytes, vs, d, &mut extensions, |k, vs, d| {
+                if k == b"settings" {
+                    scan_child_obj(bytes, vs, d, &mut settings, |k, vs, d| {
+                        if k == UBLOCK_EXT_ID.as_bytes() {
+                            scan_child_obj(bytes, vs, d, &mut ublock, |k, vs, d| {
+                                let ve = parse_value(bytes, vs, d)?;
+                                match k {
+                                    b"state" => ub_fields[0] = Some((vs, ve)),
+                                    b"disable_reasons" => ub_fields[1] = Some((vs, ve)),
+                                    b"preferences" => ub_fields[2] = Some((vs, ve)),
+                                    _ => {}
+                                }
+                                Some(ve)
+                            })
+                        } else {
+                            parse_value(bytes, vs, d)
+                        }
+                    })
+                } else {
+                    parse_value(bytes, vs, d)
+                }
+            })
+        } else {
+            parse_value(bytes, vs, d)
+        }
     })?;
     if skip_ws(bytes, root.end) != bytes.len() {
         return None;
@@ -479,9 +433,7 @@ fn scan_root(bytes: &[u8]) -> Option<Scan> {
         extensions,
         settings,
         ublock,
-        net,
         ub_fields,
-        net_pred,
     })
 }
 
@@ -555,11 +507,11 @@ mod tests {
     #[test]
     fn test_patch_handles_omitted_state_vs_state_one() {
         // Chromium 158 omits "state" when keeping "disable_reasons": [1]: must be AlreadyClean.
-        let omitted_state = r#"{"extensions":{"settings":{"blockjmkbacgjkknlgpkjjiijinjdanf":{"disable_reasons":[1],"preferences":{}}}},"net":{"network_prediction_options":0}}"#;
+        let omitted_state = r#"{"extensions":{"settings":{"blockjmkbacgjkknlgpkjjiijinjdanf":{"disable_reasons":[1],"preferences":{}}}}}"#;
         assert_eq!(patch_str(omitted_state), PatchOutcome::AlreadyClean);
 
         // If "state": 1 is explicitly present alongside disable_reasons: [1], must patch to state: 0.
-        let state_one = r#"{"extensions":{"settings":{"blockjmkbacgjkknlgpkjjiijinjdanf":{"state":1,"disable_reasons":[1],"preferences":{}}}},"net":{"network_prediction_options":0}}"#;
+        let state_one = r#"{"extensions":{"settings":{"blockjmkbacgjkknlgpkjjiijinjdanf":{"state":1,"disable_reasons":[1],"preferences":{}}}}}"#;
         let PatchOutcome::Patched(patched) = patch_str(state_one) else {
             panic!("expected Patched when state is 1");
         };
@@ -570,7 +522,7 @@ mod tests {
     }
 
     #[test]
-    fn test_patch_updates_existing_net_prediction_and_inserts_missing_ublock() {
+    fn test_patch_preserves_other_sections_and_inserts_missing_ublock() {
         let raw = r#"{"net":{"network_prediction_options":2},"theme":1}"#;
         let PatchOutcome::Patched(patched) = patch_str(raw) else {
             panic!("expected Patched");
@@ -578,13 +530,13 @@ mod tests {
         let patched_str = String::from_utf8(patched).unwrap();
         assert!(is_valid_root_object(patched_str.as_bytes()));
         assert!(patched_str.contains(r#""theme":1"#));
-        assert!(patched_str.contains(r#""network_prediction_options":0"#));
+        assert!(patched_str.contains(r#""network_prediction_options":2"#));
         assert!(patched_str.contains(UBLOCK_EXT_ID));
         assert_eq!(patch_str(&patched_str), PatchOutcome::AlreadyClean);
     }
 
     #[test]
-    fn test_patch_empty_root_inserts_both_sections() {
+    fn test_patch_empty_root_inserts_ublock() {
         let PatchOutcome::Patched(patched) = patch_str("{}") else {
             panic!("expected Patched on empty root");
         };
@@ -595,7 +547,7 @@ mod tests {
 
     #[test]
     fn test_patch_empty_ublock_object_inserts_all_fields() {
-        let raw = r#"{"extensions":{"settings":{"blockjmkbacgjkknlgpkjjiijinjdanf":{}}},"net":{}}"#;
+        let raw = r#"{"extensions":{"settings":{"blockjmkbacgjkknlgpkjjiijinjdanf":{}}}}"#;
         let PatchOutcome::Patched(patched) = patch_str(raw) else {
             panic!("expected Patched");
         };
@@ -610,7 +562,6 @@ mod tests {
         assert_eq!(patch_str("{}{}"), PatchOutcome::Untouched);
         assert_eq!(patch_str("[]"), PatchOutcome::Untouched);
         assert_eq!(patch_str(r#"{"extensions":123}"#), PatchOutcome::Untouched);
-        assert_eq!(patch_str(r#"{"net":[]}"#), PatchOutcome::Untouched);
     }
 
     #[test]

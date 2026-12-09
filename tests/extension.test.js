@@ -419,17 +419,12 @@ test("perf.js: XHR typed responses, abort(), reuse blocked->allowed & Image pixe
   assert.strictEqual(env.imgPassed.length, 1);
 });
 
-test("perf.js: matchMedia, primes-tracing, PerformanceObserver, preconnect & instant sidebar toggle", () => {
+test("perf.js: matchMedia, primes-tracing, PerformanceObserver & no preconnect/pointerdown hacks", () => {
   const env = createPerfEnv(false);
 
-  // Preconnect links match exact CORS modes
-  assert.strictEqual(env.headLinks.length, 3);
-  assert.strictEqual(env.headLinks[0].href, "https://gemini.gstatic.com");
-  assert.strictEqual(env.headLinks[0].crossOrigin, undefined);
-  assert.strictEqual(env.headLinks[1].href, "https://www.gstatic.com");
-  assert.strictEqual(env.headLinks[1].crossOrigin, "anonymous");
-  assert.strictEqual(env.headLinks[2].href, "https://fonts.gstatic.com");
-  assert.strictEqual(env.headLinks[2].crossOrigin, "anonymous");
+  // No speculative preconnect links or pointerdown early-click hijacking
+  assert.strictEqual(env.headLinks.length, 0);
+  assert.strictEqual((env.listeners.pointerdown || []).length, 0);
 
   // PerformanceObserver neutralized
   assert.deepStrictEqual(Array.from(env.sandbox.PerformanceObserver.supportedEntryTypes), []);
@@ -449,38 +444,6 @@ test("perf.js: matchMedia, primes-tracing, PerformanceObserver, preconnect & ins
   assert.strictEqual(env.sandbox.matchMedia("(prefers-reduced-motion: no-preference)").matches, false);
   const bare = env.sandbox.matchMedia("(prefers-reduced-motion)");
   assert.strictEqual(bare.passthrough, true, "bare (prefers-reduced-motion) must pass through");
-
-  // Instant sidebar toggle on pointerdown + single click suppression
-  let clicks = 0;
-  const toggleBtn = {
-    nodeType: 1,
-    tagName: "BUTTON",
-    disabled: false,
-    getAttribute: (k) => (k === "aria-label" ? "Menu principal" : null),
-    click: () => { clicks++; },
-  };
-  env.listeners.pointerdown[0]({ isTrusted: true, button: 0, pointerType: "mouse", target: toggleBtn });
-  assert.strictEqual(clicks, 1);
-
-  let prevented = false, stopped = false;
-  env.listeners.click[0]({
-    isTrusted: true,
-    detail: 1,
-    preventDefault: () => { prevented = true; },
-    stopImmediatePropagation: () => { stopped = true; },
-  });
-  assert(prevented && stopped, "trailing trusted mouse click must be swallowed");
-
-  // Logo <a href="/"> must NOT trigger instant toggle
-  let logoClicks = 0;
-  const logoLink = {
-    nodeType: 1,
-    tagName: "A",
-    getAttribute: () => null,
-    click: () => { logoClicks++; },
-  };
-  env.listeners.pointerdown[0]({ isTrusted: true, button: 0, pointerType: "mouse", target: logoLink });
-  assert.strictEqual(logoClicks, 0);
 });
 
 test("perf.js: raw UI boot, fetch Request/URL inputs, XHR json/blob, ReportingObserver & host guard", () => {
@@ -988,11 +951,8 @@ test("clean.js: disclaimer guards, skip subtrees, sidebar transition deferral & 
   assert(isHidden(explicitDisclaimer), "Explicit <hallucination-disclaimer> must be hidden");
   assert(!isHidden(modelRespWrap), "Container holding <model-response> must never be hidden");
 
-  // 1. Trigger sidebar transition via pointerdown on toggle button -> freezes DOM mutations for 340ms
-  env.listeners.pointerdown[0]({ button: 0, target: toggleBtn.firstElementChild });
-  assert(env.timers.size >= 1, "Sidebar toggle must arm deferred flush timer");
-
-  // Inject nav + header clutter during transition window (t = 1100 < 1340): must be deferred!
+  // 1. Late-added nav + header clutter is cleaned immediately (no 340ms deferral freeze)
+  assert.strictEqual((env.listeners.pointerdown || []).length, 0);
   const lateGems = el("gem-nav-list-item", {}, [], el("a", { href: "/gems" }, [], "Gems"));
   sidenav.appendChild(lateGems);
   const lateUpsell = el("upsell-button", {}, [], el("button", {}, [], "Upgrade"));
@@ -1002,14 +962,8 @@ test("clean.js: disclaimer guards, skip subtrees, sidebar transition deferral & 
     { type: "childList", target: sidenav, addedNodes: [lateGems] },
     { type: "childList", target: header, addedNodes: [lateUpsell] },
   ]);
-  assert(!isHidden(lateGems), "Nav cleanup must be deferred during sidebar transition");
-  assert(!isHidden(lateUpsell), "Header cleanup must be deferred during sidebar transition");
-
-  // Advance clock past transition window (1000 + 340 = 1340) and flush timer -> deferred sweep runs!
-  env.setNow(1400);
-  env.flushTimers();
-  assert(isHidden(lateGems), "Deferred nav item must be hidden after transition flush");
-  assert(isHidden(lateUpsell), "Deferred header upsell must be hidden after transition flush");
+  assert(isHidden(lateGems), "Late nav item must be hidden immediately");
+  assert(isHidden(lateUpsell), "Late header upsell must be hidden immediately");
 
   // 2. Overlay tooltip noise is ignored; real menu triggers cleanSettingsMenus
   const tooltipPane = el("div", {}, ["cdk-overlay-pane"], el("mat-tooltip-component", {}, [], "Tip"));
