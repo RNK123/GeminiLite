@@ -201,6 +201,7 @@ test("clean.css: balanced braces, strictly gl-raw-ui scoped, Dark/Light tokens &
   assert(!css.includes("will-change: opacity"));
   assert(css.includes("button.back-to-bottom-fab"), "clean.css must scope back-to-bottom-fab border to button, not host wrapper");
   assert(!/&\s+\.back-to-bottom-fab\b/.test(css), "bare .back-to-bottom-fab draws a square border on the opaque host wrapper");
+  assert(css.includes(".initial-input-area-container"), "clean.css must flatten SSR .initial-input-area-container to match input-area-v2");
 });
 
 // ============================================================================
@@ -1103,7 +1104,14 @@ test("clean.js: disclaimer guards, skip subtrees, sidebar transition deferral & 
   mainObs.cb([{ type: "attributes", target: dynamicLink, attributeName: "href" }]);
   assert(isHidden(dynamicRow), "Dynamic href change to /labs must invalidate nav cache and hide row");
 
-  // 4. Raw UI at boot skips cleaning until Ctrl+Shift+U toggles back to clean UI
+  // 4. SSR French placeholder mismatch ("Demandez à Gemini" -> "Demander à Gemini") is normalized immediately
+  const ssrTa = el("textarea", { placeholder: "Demandez à Gemini" });
+  const ssrBox = el("div", {}, ["initial-input-area", "lm-input-redesign-ssr"], el("div", {}, ["initial-input-area-container"], ssrTa));
+  body.appendChild(ssrBox);
+  mainObs.cb([{ type: "childList", target: body, addedNodes: [ssrBox] }]);
+  assert.strictEqual(ssrTa.getAttribute("placeholder"), "Demander à Gemini", "SSR placeholder must match hydrated Angular French string");
+
+  // 5. Raw UI at boot skips cleaning until Ctrl+Shift+U toggles back to clean UI
   const rawHtml = el("html");
   const rawBody = el("body");
   rawHtml.appendChild(rawBody);

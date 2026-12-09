@@ -747,9 +747,27 @@
     }
   }
 
+  function syncSsrPlaceholder(root) {
+    if (!root || root.nodeType !== 1) return;
+    if (root.tagName === "TEXTAREA") {
+      if (root.getAttribute("placeholder") === "Demandez à Gemini") {
+        root.setAttribute("placeholder", "Demander à Gemini");
+      }
+      return;
+    }
+    const container = hasClass(root, "initial-input-area-container")
+      ? root
+      : root.querySelector && root.querySelector(".initial-input-area-container");
+    const ta = container && container.querySelector && container.querySelector("textarea");
+    if (ta && ta.getAttribute("placeholder") === "Demandez à Gemini") {
+      ta.setAttribute("placeholder", "Demander à Gemini");
+    }
+  }
+
   function fullPass() {
     if (isRawUi()) return;
     domDirty = false;
+    syncSsrPlaceholder(docEl());
     cleanAllNavs();
     cleanSettingsMenus();
     cleanDisclaimer(true);
@@ -847,6 +865,9 @@
       const n = added[j];
       if (n.nodeType === 1) {
         if (isHidden(n) || isSkipNode(n) || isRippleOrDecor(n)) continue;
+        if (n.tagName === "TEXTAREA" || hasClass(n, "initial-input-area") || hasClass(n, "initial-input-area-container")) {
+          syncSsrPlaceholder(n);
+        }
         if (n.childElementCount === 0) {
           if (isNavItem(n) || isLocationNode(n)) pushUnique(navBatch, n);
           else if (n.firstChild || n.tagName === "MAT-ICON" || n.tagName === "GEM-ICON" || isIconClass(n.classList)) {
@@ -866,6 +887,9 @@
       const n = added[j];
       if (n.nodeType === 1) {
         if (isHidden(n) || isSkipNode(n) || isRippleOrDecor(n)) continue;
+        if (n.tagName === "TEXTAREA" || hasClass(n, "initial-input-area") || hasClass(n, "initial-input-area-container")) {
+          syncSsrPlaceholder(n);
+        }
         if (hasClass(n, "cdk-overlay-container")) {
           state.cachedOverlay = n; observeTextRoot(n); mutFlags.overlay = true; continue;
         }

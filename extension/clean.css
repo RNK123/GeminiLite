@@ -336,13 +336,14 @@ html:not(.gl-raw-ui) {
   & .glass-menu.cdk-overlay-pane > gem-menu,
   & .mat-mdc-dialog-surface,
   & button.back-to-bottom-fab,
+  & .initial-input-area-container,
   & input-area-v2 {
     box-shadow: none !important;
     border: 1px solid var(--gem-sys-color--outline-variant, rgba(128, 128, 128, 0.22)) !important;
   }
 
   /* 4. 180 Hz reactivity: layout-thrashing transitions, ripples, delays & shimmers */
-  & .chat-container, & .send-button-container, & input-area-v2, & model-response-content,
+  & .chat-container, & .send-button-container, & .initial-input-area-container, & input-area-v2, & model-response-content,
   & .modular-zero-state-container, & .assistant-messages-primary-container, & .response-footer,
   & .lm-input-redesign.animate-height-collapse, & .text-input-field_textarea-inner,
   & .text-input-field_textarea-wrapper.fullscreen, & .text-input-field_textarea-wrapper.pre-fullscreen,
