@@ -13,15 +13,17 @@ const HOST = "0.0.0.0";
 const BUNDLE_ROOT_FILES = ["Cargo.toml", "Makefile", "install.sh", "README.md"];
 const BUNDLE_DIRS = ["src", "extension", "assets", "tests"];
 
-function collectBundleFiles() {
+function collectBundleFiles(onlyDirs = null) {
   const files = [];
-  for (const name of BUNDLE_ROOT_FILES) {
-    const abs = path.join(ROOT_DIR, name);
-    if (fs.existsSync(abs) && fs.statSync(abs).isFile()) {
-      files.push({ rel: name, abs, mode: name.endsWith(".sh") ? 0o755 : 0o644 });
+  if (!onlyDirs) {
+    for (const name of BUNDLE_ROOT_FILES) {
+      const abs = path.join(ROOT_DIR, name);
+      if (fs.existsSync(abs) && fs.statSync(abs).isFile()) {
+        files.push({ rel: name, abs, mode: name.endsWith(".sh") ? 0o755 : 0o644 });
+      }
     }
   }
-  for (const dir of BUNDLE_DIRS) {
+  for (const dir of onlyDirs || BUNDLE_DIRS) {
     const absDir = path.join(ROOT_DIR, dir);
     if (!fs.existsSync(absDir)) continue;
     for (const entry of fs.readdirSync(absDir).sort()) {
@@ -93,6 +95,14 @@ __GEMINILITE_ARCHIVE__
 ${payloadB64}`;
 }
 
+function buildQuickExtUpdateCmd() {
+  const extFiles = collectBundleFiles(["extension"]);
+  const b64 = buildTarGz(extFiles).toString("base64");
+  const ver = readExtVersion();
+  // Single-quoted bash -c payload (zero inner single quotes) so it works identically in fish, zsh, and bash.
+  return `bash -c 'set -e; T=$(mktemp -d); trap "rm -rf \\"$T\\"" EXIT; printf "%s" "${b64}" | base64 -d | tar -xzf - -C "$T"; "$HOME/.local/bin/gemini-lite" --close 2>/dev/null || true; pkill -TERM -f "$HOME/.local/share/gemini-lite/profile" 2>/dev/null || true; sleep 0.5; rm -rf "$HOME/.local/share/gemini-lite/extension"; mv "$T/extension" "$HOME/.local/share/gemini-lite/extension"; echo "==> Extension GeminiLite mise a jour -> v${ver}"; nohup "$HOME/.local/bin/gemini-lite" >/dev/null 2>&1 &'`;
+}
+
 function readVersion() {
   try {
     const cargo = fs.readFileSync(path.join(ROOT_DIR, "Cargo.toml"), "utf8");
@@ -106,10 +116,18 @@ function readVersion() {
 function readExtVersion() {
   try {
     const manifest = JSON.parse(fs.readFileSync(path.join(ROOT_DIR, "extension", "manifest.json"), "utf8"));
-    return manifest.version || "3.7.1";
+    return manifest.version || "3.7.2";
   } catch {
-    return "3.7.1";
+    return "3.7.2";
   }
+}
+
+function escapeHtml(s) {
+  return String(s)
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
 }
 
 function renderHtml() {
@@ -119,12 +137,12 @@ function renderHtml() {
   const extCount = files.filter((f) => f.rel.startsWith("extension/")).length;
   const srcCount = files.filter((f) => f.rel.startsWith("src/")).length;
   const runCmd =
-    'bash "$(ls -t ~/Downloads/geminilite-install*.sh ~/Téléchargements/geminilite-install*.sh 2>/dev/null | head -n1)"';
+    `bash -c 'bash "$(ls -t ~/Downloads/geminilite-install*.sh ~/Téléchargements/geminilite-install*.sh 2>/dev/null | head -n1)"'`;
 
   const fileListHtml = files
     .map(
       (f) =>
-        `<li><span>${f.rel}</span><span class="tag">${f.rel.split("/")[0]}</span></li>`,
+        `<li><span class="fname">${escapeHtml(f.rel)}</span><span class="tag">${escapeHtml(f.rel.split("/")[0])}</span></li>`,
     )
     .join("");
 
@@ -133,7 +151,7 @@ function renderHtml() {
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>GeminiLite ${version} — Installateur CachyOS</title>
+  <title>GeminiLite ${escapeHtml(version)} — Installateur CachyOS</title>
   <meta name="description" content="Installateur et mise à jour 1-clic pour GeminiLite (Rust + Helium) sur CachyOS." />
   <style>
     :root {
@@ -148,9 +166,13 @@ function renderHtml() {
       --ok: #34d399;
       --err: #f87171;
     }
-    * { box-sizing: border-box; }
-    body {
+    *, *::before, *::after { box-sizing: border-box; }
+    html, body {
       margin: 0;
+      padding: 0;
+      width: 100%;
+      max-width: 100%;
+      overflow-x: hidden;
       min-height: 100vh;
       font-family: Inter, system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
       background: var(--bg);
@@ -158,82 +180,94 @@ function renderHtml() {
       line-height: 1.5;
     }
     .wrap {
-      max-width: 820px;
+      width: 100%;
+      max-width: 780px;
       margin: 0 auto;
-      padding: 40px 20px 64px;
+      padding: 28px 16px 48px;
+      min-width: 0;
     }
     header {
       display: flex;
       align-items: center;
       justify-content: space-between;
-      gap: 16px;
+      gap: 12px;
       flex-wrap: wrap;
-      margin-bottom: 28px;
+      margin-bottom: 20px;
     }
     .brand {
       display: flex;
       align-items: center;
-      gap: 14px;
+      gap: 12px;
+      min-width: 0;
     }
     .logo {
-      width: 44px;
-      height: 44px;
-      border-radius: 12px;
+      width: 42px;
+      height: 42px;
+      flex-shrink: 0;
+      border-radius: 10px;
       background: var(--surface-2);
       border: 1px solid var(--border);
       display: grid;
       place-items: center;
     }
-    .logo img { width: 28px; height: 28px; }
-    h1 { font-size: 1.55rem; margin: 0; letter-spacing: -0.02em; }
-    .sub { color: var(--muted); font-size: 0.92rem; margin: 2px 0 0; }
+    .logo img { width: 26px; height: 26px; display: block; }
+    h1 { font-size: 1.4rem; margin: 0; letter-spacing: -0.02em; }
+    .sub { color: var(--muted); font-size: 0.88rem; margin: 2px 0 0; }
     .ver {
       font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-      font-size: 0.82rem;
+      font-size: 0.8rem;
       color: var(--accent);
       background: rgba(110, 168, 254, 0.1);
       border: 1px solid rgba(110, 168, 254, 0.25);
       padding: 4px 10px;
       border-radius: 6px;
+      white-space: nowrap;
     }
     .card {
       background: var(--surface);
       border: 1px solid var(--border);
-      border-radius: 14px;
-      padding: 22px;
-      margin-bottom: 18px;
+      border-radius: 12px;
+      padding: 18px;
+      margin-bottom: 14px;
+      min-width: 0;
+      max-width: 100%;
     }
     .card h2 {
-      font-size: 1.05rem;
-      margin: 0 0 8px;
+      font-size: 1rem;
+      margin: 0 0 6px;
       font-weight: 600;
     }
     .card p {
-      margin: 0 0 16px;
+      margin: 0 0 14px;
       color: var(--muted);
-      font-size: 0.93rem;
+      font-size: 0.88rem;
     }
     .steps {
       display: grid;
-      gap: 14px;
+      grid-template-columns: minmax(0, 1fr);
+      gap: 12px;
+      min-width: 0;
     }
     .step {
       background: var(--surface-2);
       border: 1px solid var(--border);
       border-radius: 10px;
-      padding: 14px 16px;
+      padding: 14px;
+      min-width: 0;
+      max-width: 100%;
     }
     .step-head {
       display: flex;
       align-items: center;
       justify-content: space-between;
-      gap: 12px;
+      gap: 10px;
       flex-wrap: wrap;
       margin-bottom: 10px;
     }
+    .step-head:last-child { margin-bottom: 0; }
     .step-title {
       font-weight: 600;
-      font-size: 0.94rem;
+      font-size: 0.9rem;
     }
     .btn {
       appearance: none;
@@ -241,56 +275,75 @@ function renderHtml() {
       background: var(--surface);
       color: var(--text);
       font: inherit;
-      font-size: 0.9rem;
+      font-size: 0.86rem;
       font-weight: 500;
-      padding: 9px 15px;
+      padding: 8px 14px;
       border-radius: 8px;
       cursor: pointer;
       text-decoration: none;
       display: inline-flex;
       align-items: center;
+      justify-content: center;
       gap: 8px;
+      white-space: nowrap;
       transition: background 120ms ease, border-color 120ms ease;
     }
     .btn:hover { background: #232a35; border-color: #3a4658; }
+    .btn:disabled { opacity: 0.6; cursor: wait; }
     .btn-primary {
       background: var(--accent-strong);
       border-color: var(--accent-strong);
       color: #fff;
     }
     .btn-primary:hover { background: #2563eb; border-color: #2563eb; }
+    .btn-ok {
+      border-color: rgba(52, 211, 153, 0.5);
+      color: var(--ok);
+    }
     .cmd-row {
       display: flex;
       gap: 8px;
-      align-items: stretch;
+      align-items: center;
+      min-width: 0;
+      max-width: 100%;
     }
     code.cmd {
-      flex: 1;
+      flex: 1 1 auto;
+      min-width: 0;
+      max-width: 100%;
       display: block;
       font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-      font-size: 0.83rem;
+      font-size: 0.78rem;
       background: #0a0c0f;
       border: 1px solid var(--border);
       border-radius: 8px;
-      padding: 10px 12px;
+      padding: 9px 11px;
       color: #dbeafe;
       overflow-x: auto;
       white-space: nowrap;
     }
+    .hint {
+      font-size: 0.8rem;
+      color: var(--muted);
+      margin-top: 8px;
+    }
+    .hint.ok { color: var(--ok); }
+    .hint.err { color: var(--err); }
     .meta-grid {
       display: grid;
-      grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
-      gap: 12px;
+      grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
+      gap: 10px;
       margin-top: 14px;
     }
     .metric {
       background: var(--surface-2);
       border: 1px solid var(--border);
-      border-radius: 10px;
-      padding: 12px 14px;
+      border-radius: 8px;
+      padding: 10px 12px;
+      min-width: 0;
     }
-    .metric .k { color: var(--muted); font-size: 0.78rem; text-transform: uppercase; letter-spacing: 0.04em; }
-    .metric .v { font-size: 1.1rem; font-weight: 600; margin-top: 2px; }
+    .metric .k { color: var(--muted); font-size: 0.74rem; text-transform: uppercase; letter-spacing: 0.04em; }
+    .metric .v { font-size: 1rem; font-weight: 600; margin-top: 2px; }
     pre.log {
       margin: 12px 0 0;
       padding: 12px;
@@ -298,11 +351,13 @@ function renderHtml() {
       border: 1px solid var(--border);
       border-radius: 8px;
       font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-      font-size: 0.8rem;
+      font-size: 0.78rem;
       max-height: 240px;
       overflow: auto;
       color: #cbd5e1;
       display: none;
+      white-space: pre-wrap;
+      word-break: break-word;
     }
     pre.log.visible { display: block; }
     pre.log.ok { border-color: rgba(52, 211, 153, 0.4); }
@@ -310,29 +365,38 @@ function renderHtml() {
     details summary {
       cursor: pointer;
       color: var(--muted);
-      font-size: 0.9rem;
+      font-size: 0.88rem;
       user-select: none;
     }
+    details[open] summary { margin-bottom: 12px; }
     ul.files {
       list-style: none;
-      margin: 12px 0 0;
+      margin: 0;
       padding: 0;
       display: grid;
-      grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
-      gap: 6px 12px;
+      grid-template-columns: repeat(auto-fill, minmax(190px, 1fr));
+      gap: 6px 10px;
       font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-      font-size: 0.8rem;
+      font-size: 0.76rem;
     }
     ul.files li {
       display: flex;
       justify-content: space-between;
       align-items: center;
+      gap: 8px;
+      min-width: 0;
       padding: 5px 8px;
       background: var(--surface-2);
       border-radius: 6px;
       border: 1px solid var(--border);
     }
-    .tag { color: var(--muted); font-size: 0.72rem; }
+    .fname {
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      min-width: 0;
+    }
+    .tag { color: var(--muted); font-size: 0.7rem; flex-shrink: 0; }
   </style>
 </head>
 <body>
@@ -342,39 +406,51 @@ function renderHtml() {
         <div class="logo"><img src="/icon.svg" alt="GeminiLite" /></div>
         <div>
           <h1>GeminiLite</h1>
-          <p class="sub">Installateur &amp; mise à jour CachyOS (Rust + Helium)</p>
+          <p class="sub">Mise à jour &amp; installateur CachyOS (Rust + Helium)</p>
         </div>
       </div>
-      <span class="ver">v${version} · ext ${extVersion}</span>
+      <span class="ver">v${escapeHtml(version)} · ext ${escapeHtml(extVersion)}</span>
     </header>
 
     <section class="card">
-      <h2>Mettre à jour ou installer sur CachyOS en 2 clics</h2>
+      <h2>Mise à jour rapide de l'extension (sans téléchargement)</h2>
       <p>
-        Le fichier <strong>geminilite-install.sh</strong> embarque tout le projet actuel. Il vérifie les prérequis,
-        ferme proprement GeminiLite s'il tourne déjà, compile, met à jour le binaire et l'extension sans toucher à ton profil connecté, puis relance l'app.
+        Pour les correctifs de l'extension (<strong>ext ${escapeHtml(extVersion)}</strong>), pas besoin de retélécharger de fichier ni de recompiler Rust :
+        clique ci-dessous puis colle dans ton terminal (compatible fish, zsh et bash).
       </p>
-
-      <div class="steps">
-        <div class="step">
-          <div class="step-head">
-            <span class="step-title">1. Télécharger le script tout-en-un</span>
-            <a class="btn btn-primary" href="/download/geminilite-install.sh" download="geminilite-install.sh">
-              Télécharger geminilite-install.sh
-            </a>
-          </div>
+      <div class="step">
+        <div class="step-head">
+          <span class="step-title">Copier la commande de mise à jour ext ${escapeHtml(extVersion)}</span>
+          <button class="btn btn-primary" id="quick-ext-btn" type="button">Copier la mise à jour</button>
         </div>
-
-        <div class="step">
-          <div class="step-head">
-            <span class="step-title">2. Lancer dans un terminal CachyOS</span>
-            <button class="btn" id="copy-btn" type="button">Copier</button>
-          </div>
-          <div class="cmd-row">
-            <code class="cmd" id="run-cmd">${runCmd}</code>
-          </div>
-        </div>
+        <div class="hint" id="quick-ext-status">Ferme GeminiLite, met à jour l'extension sans toucher à ton compte, puis relance l'app.</div>
       </div>
+    </section>
+
+    <section class="card">
+      <details>
+        <summary>Installation complète / mise à jour du binaire Rust (geminilite-install.sh)</summary>
+        <p>À utiliser seulement lors d'une première installation ou quand le lanceur Rust a été modifié.</p>
+        <div class="steps">
+          <div class="step">
+            <div class="step-head">
+              <span class="step-title">1. Télécharger le script tout-en-un</span>
+              <a class="btn" href="/download/geminilite-install.sh" download="geminilite-install.sh">
+                Télécharger geminilite-install.sh
+              </a>
+            </div>
+          </div>
+          <div class="step">
+            <div class="step-head">
+              <span class="step-title">2. Lancer dans un terminal CachyOS</span>
+              <button class="btn" id="copy-btn" type="button">Copier</button>
+            </div>
+            <div class="cmd-row">
+              <code class="cmd" id="run-cmd">${escapeHtml(runCmd)}</code>
+            </div>
+          </div>
+        </div>
+      </details>
 
       <div class="meta-grid">
         <div class="metric"><div class="k">Lanceur Rust</div><div class="v">${srcCount} fichiers</div></div>
@@ -394,23 +470,68 @@ function renderHtml() {
 
     <section class="card">
       <details>
-        <summary>Contenu embarqué dans geminilite-install.sh (${files.length} fichiers)</summary>
+        <summary>Contenu embarqué (${files.length} fichiers)</summary>
         <ul class="files">${fileListHtml}</ul>
       </details>
     </section>
   </main>
 
   <script>
+    async function copyText(text) {
+      if (navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
+        try {
+          await navigator.clipboard.writeText(text);
+          return true;
+        } catch (_) {}
+      }
+      const ta = document.createElement("textarea");
+      ta.value = text;
+      ta.setAttribute("readonly", "");
+      ta.style.position = "fixed";
+      ta.style.opacity = "0";
+      ta.style.left = "-9999px";
+      document.body.appendChild(ta);
+      ta.select();
+      let ok = false;
+      try { ok = document.execCommand("copy"); } catch (_) {}
+      document.body.removeChild(ta);
+      return ok;
+    }
+
+    const quickBtn = document.getElementById("quick-ext-btn");
+    const quickStatus = document.getElementById("quick-ext-status");
+    quickBtn.addEventListener("click", async () => {
+      quickBtn.disabled = true;
+      quickBtn.textContent = "Préparation...";
+      try {
+        const res = await fetch("/api/ext-update-cmd", { cache: "no-store" });
+        const data = await res.json();
+        const ok = await copyText(data.cmd);
+        if (ok) {
+          quickBtn.textContent = "Copié ! Colle dans ton terminal";
+          quickStatus.textContent = "Commande copiée (ext " + data.extVersion + "). Fais Ctrl+Shift+V puis Entrée dans ton terminal.";
+          quickStatus.className = "hint ok";
+        } else {
+          quickBtn.textContent = "Échec copie";
+          quickStatus.textContent = "Copie bloquée par le navigateur — utilise le téléchargement geminilite-install.sh ci-dessous.";
+          quickStatus.className = "hint err";
+        }
+      } catch (err) {
+        quickBtn.textContent = "Erreur";
+        quickStatus.textContent = String(err);
+        quickStatus.className = "hint err";
+      } finally {
+        quickBtn.disabled = false;
+        setTimeout(() => { quickBtn.textContent = "Copier la mise à jour"; }, 3000);
+      }
+    });
+
     const copyBtn = document.getElementById("copy-btn");
     const runCmd = document.getElementById("run-cmd").textContent;
     copyBtn.addEventListener("click", async () => {
-      try {
-        await navigator.clipboard.writeText(runCmd);
-        copyBtn.textContent = "Copié";
-        setTimeout(() => { copyBtn.textContent = "Copier"; }, 1800);
-      } catch {
-        copyBtn.textContent = "Sélectionner";
-      }
+      const ok = await copyText(runCmd);
+      copyBtn.textContent = ok ? "Copié" : "Sélectionner";
+      setTimeout(() => { copyBtn.textContent = "Copier"; }, 1800);
     });
 
     const testBtn = document.getElementById("test-btn");
@@ -456,6 +577,12 @@ const server = http.createServer((req, res) => {
     }
     res.writeHead(404);
     res.end();
+    return;
+  }
+
+  if (url.pathname === "/api/ext-update-cmd" && req.method === "GET") {
+    res.writeHead(200, { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" });
+    res.end(JSON.stringify({ extVersion: readExtVersion(), cmd: buildQuickExtUpdateCmd() }));
     return;
   }
 
