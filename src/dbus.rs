@@ -375,11 +375,15 @@ impl DBusConn {
         }
 
         let fields_padded = align_up(fields_len, 8);
-        let mut fields_buf = vec![0u8; fields_padded];
-        self.reader.read_exact(&mut fields_buf).ok()?;
+        let mut fields_buf = Vec::new();
+        if fields_padded > 0 {
+            fields_buf.resize(fields_padded, 0);
+            self.reader.read_exact(&mut fields_buf).ok()?;
+        }
 
-        let mut body = vec![0u8; body_len];
+        let mut body = Vec::new();
         if body_len > 0 {
+            body.resize(body_len, 0);
             self.reader.read_exact(&mut body).ok()?;
         }
 
@@ -418,6 +422,25 @@ impl DBusConn {
                     if code == HDR_REPLY_SERIAL {
                         reply_serial = Some(val);
                     }
+                }
+                b"y" => {
+                    fields_buf.get(pos)?;
+                    pos += 1;
+                }
+                b"n" | b"q" => {
+                    pos = align_up(pos, 2);
+                    fields_buf.get(pos..pos + 2)?;
+                    pos += 2;
+                }
+                b"b" | b"i" | b"h" => {
+                    pos = align_up(pos, 4);
+                    fields_buf.get(pos..pos + 4)?;
+                    pos += 4;
+                }
+                b"x" | b"t" | b"d" => {
+                    pos = align_up(pos, 8);
+                    fields_buf.get(pos..pos + 8)?;
+                    pos += 8;
                 }
                 _ => break,
             }

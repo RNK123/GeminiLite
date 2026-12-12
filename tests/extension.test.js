@@ -38,17 +38,16 @@ test("manifest.json: valid MV3, deterministic key, background worker, expected c
   assert(idMatch, "src/native_host.rs must define EXTENSION_ID");
   assert.strictEqual(computedId, idMatch[1], "manifest key must match EXTENSION_ID in src/native_host.rs");
 
+  assert.strictEqual(m.version, "3.8.0");
   assert.deepStrictEqual(m.background, { service_worker: "background.js" });
   assert.deepStrictEqual(m.permissions, ["declarativeNetRequest", "nativeMessaging", "tabs"]);
   assert.strictEqual(m.declarative_net_request.rule_resources.length, 1);
   assert.strictEqual(m.declarative_net_request.rule_resources[0].path, "rules.json");
-  assert.strictEqual(m.content_scripts.length, 2);
-  assert.deepStrictEqual(m.content_scripts[0].js, ["perf.js"]);
-  assert.strictEqual(m.content_scripts[0].world, "MAIN");
+  assert.strictEqual(m.content_scripts.length, 1, "all content scripts must run in a single isolated-world entry (anti-1211)");
+  assert.strictEqual(m.content_scripts.some((cs) => cs.world === "MAIN"), false, "MAIN world scripts are forbidden (anti-1211)");
+  assert.deepStrictEqual(m.content_scripts[0].css, ["clean.css"]);
+  assert.deepStrictEqual(m.content_scripts[0].js, ["perf.js", "clean.js", "links.js"]);
   assert.strictEqual(m.content_scripts[0].run_at, "document_start");
-  assert.deepStrictEqual(m.content_scripts[1].css, ["clean.css"]);
-  assert.deepStrictEqual(m.content_scripts[1].js, ["clean.js", "links.js"]);
-  assert.strictEqual(m.content_scripts[1].run_at, "document_start");
 });
 
 test("manifest.json & Makefile EXT_FILES: 100% synced with extension/ directory", () => {
@@ -85,18 +84,19 @@ test("rules.json: valid DNR rules, unique IDs, full domain coverage, connectivit
   const rules = JSON.parse(readExt("rules.json"));
   assert(Array.isArray(rules) && rules.length >= 15 && rules.length <= 25);
 
+  assert.strictEqual(rules.length, 19, "expected 19 sequential DNR rules");
   const ids = new Set();
-  for (const r of rules) {
-    assert(Number.isInteger(r.id) && r.id > 0, `invalid rule id ${r.id}`);
-    assert(!ids.has(r.id), `duplicate rule id ${r.id}`);
+  rules.forEach((r, idx) => {
+    assert.strictEqual(r.id, idx + 1, `expected sequential rule id ${idx + 1}, got ${r.id}`);
     ids.add(r.id);
     assert.strictEqual(r.action.type, "block");
     assert.deepStrictEqual(r.condition.initiatorDomains, ["gemini.google.com"]);
+    assert.deepStrictEqual(r.condition.excludedResourceTypes, ["main_frame"]);
     assert(
       typeof r.condition.urlFilter === "string" || Array.isArray(r.condition.requestDomains),
       `rule ${r.id} missing urlFilter or requestDomains`
     );
-  }
+  });
 
   const domainRule = rules.find((r) => Array.isArray(r.condition.requestDomains));
   assert(domainRule, "expected consolidated requestDomains rule");
@@ -123,8 +123,17 @@ test("rules.json: valid DNR rules, unique IDs, full domain coverage, connectivit
   for (const d of expectedDomains) {
     assert(domainRule.condition.requestDomains.includes(d), `missing domain ${d}`);
   }
-  assert(!domainRule.condition.requestDomains.includes("www.gstatic.com"));
-  assert(!domainRule.condition.requestDomains.includes("gstatic.com"));
+  for (const neverBlock of [
+    "www.gstatic.com",
+    "gstatic.com",
+    "waa-pa.clients6.google.com",
+    "jnn-pa.googleapis.com",
+    "signaler-pa.clients6.google.com",
+    "accounts.google.com",
+    "ogs.google.com",
+  ]) {
+    assert(!domainRule.condition.requestDomains.includes(neverBlock), `must never block ${neverBlock}`);
+  }
 
   const urlFilters = rules.map((r) => r.condition.urlFilter).filter(Boolean);
   for (const required of [
@@ -137,7 +146,9 @@ test("rules.json: valid DNR rules, unique IDs, full domain coverage, connectivit
   ]) {
     assert(urlFilters.includes(required), `missing urlFilter ${required}`);
   }
-  assert(!urlFilters.some((u) => u.includes("generate_204")), "generate_204 connectivity probes must never be blocked");
+  for (const critical of ["generate_204", "waa-pa", "jnn-pa", "signaler-pa", "StreamGenerate", "accounts.google.com"]) {
+    assert(!urlFilters.some((u) => u.includes(critical)), `${critical} must never be blocked by DNR`);
+  }
 });
 
 // ============================================================================
@@ -332,13 +343,18 @@ function createPerfEnv(rawAtBoot = false) {
   };
 }
 
-test("perf.js: preserves native APIs and spoofs display-mode + BarProp in --app= mode (anti-1211)", () => {
+test("perf.js: preserves 100% of native APIs including matchMedia and BarProp (anti-1211)", () => {
+  const origBarVisibleGet = Object.getOwnPropertyDescriptor(
+    createPerfEnv(false).FakeBarProp.prototype,
+    "visible"
+  ).get;
   const env = createPerfEnv(false);
-  const { sandbox, docEl, FakeMQL, FakeBarProp, originals } = env;
+  const { sandbox, docEl, FakeBarProp, originals } = env;
 
   assert(!docEl.classList.contains("gl-raw-ui"));
   assert.strictEqual(sandbox.fetch, originals.origFetch, "window.fetch must stay native");
   assert.strictEqual(sandbox.navigator.sendBeacon, originals.origBeacon, "navigator.sendBeacon must stay native");
+  assert.strictEqual(sandbox.matchMedia, originals.origMatchMedia, "window.matchMedia must stay 100% native (anti-1211)");
   assert.strictEqual(sandbox.XMLHttpRequest.prototype.open, originals.origXhrOpen, "XHR.open must stay native");
   assert.strictEqual(sandbox.XMLHttpRequest.prototype.send, originals.origXhrSend, "XHR.send must stay native");
   assert.strictEqual(
@@ -351,33 +367,14 @@ test("perf.js: preserves native APIs and spoofs display-mode + BarProp in --app=
   assert.strictEqual(sandbox.performance.bufferSizes.length, 0, "ResourceTiming buffer must not be wiped");
   assert.strictEqual(sandbox.performance.cleared, 0, "ResourceTimings must not be cleared");
   assert.strictEqual(sandbox.open, originals.origOpen, "window.open must stay native");
+  assert.strictEqual(typeof origBarVisibleGet, "function");
 
-  // BarProp.visible must report true (normal browser tab) while keeping BarProp prototype intact
+  // BarProp instances and prototype must NOT be monkey-patched (anti-1211 BotGuard/WAA integrity)
   for (const name of ["locationbar", "menubar", "personalbar", "statusbar", "toolbar"]) {
     assert(sandbox[name] instanceof FakeBarProp, `${name} must remain a BarProp instance`);
-    assert.strictEqual(sandbox[name].visible, true, `${name}.visible must report true`);
+    assert.strictEqual(sandbox[name].visible, false, `${name}.visible must not be spoofed in JS`);
+    assert.strictEqual(Object.prototype.hasOwnProperty.call(sandbox[name], "visible"), false);
   }
-
-  // display-mode queries must report browser mode (never standalone/minimal-ui) while preserving genuine MediaQueryList
-  const standaloneMql = sandbox.matchMedia("(display-mode: standalone)");
-  assert(standaloneMql instanceof FakeMQL, "must return genuine MediaQueryList instance");
-  assert.strictEqual(standaloneMql.media, "(display-mode: standalone)");
-  assert.strictEqual(standaloneMql.matches, false, "display-mode: standalone must be false");
-  standaloneMql.addEventListener("change", () => {});
-  assert.strictEqual(standaloneMql.listeners.length, 1, "MediaQueryList methods must keep native brand");
-
-  assert.strictEqual(sandbox.matchMedia("(display-mode: minimal-ui)").matches, false);
-  assert.strictEqual(sandbox.matchMedia("(display-mode: window-controls-overlay)").matches, false);
-  assert.strictEqual(sandbox.matchMedia("(display-mode: standalone), (display-mode: minimal-ui)").matches, false);
-  assert.strictEqual(sandbox.matchMedia("not all and (display-mode: standalone)").matches, true);
-  assert.strictEqual(sandbox.matchMedia("(display-mode: browser)").matches, true);
-  assert.strictEqual(sandbox.matchMedia("(display-mode: browser) and (prefers-color-scheme: dark)").matches, true);
-
-  // Unrelated media queries pass through completely untouched
-  const darkMql = sandbox.matchMedia("(prefers-color-scheme: dark)");
-  assert(darkMql instanceof FakeMQL);
-  assert.strictEqual(darkMql.matches, true);
-  assert.strictEqual(Object.prototype.hasOwnProperty.call(darkMql, "matches"), false, "non-display-mode MQL must stay untouched");
 
   const sym = Symbol.for("primes-tracing");
   const bridge = { ok: 1 };
@@ -538,7 +535,7 @@ function el(tag, attrs, classes, ...children) {
 
 const isHidden = (n) => n.getAttribute("data-gl-hidden") === "1";
 
-const CLEAN_SCRIPTS = JSON.parse(readExt("manifest.json")).content_scripts[1].js;
+const CLEAN_SCRIPTS = JSON.parse(readExt("manifest.json")).content_scripts[0].js;
 
 function createCleanEnv(html, opts = {}) {
   const {

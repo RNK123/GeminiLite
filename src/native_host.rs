@@ -142,7 +142,7 @@ fn parse_json_string(bytes: &[u8], start: usize) -> Option<(String, usize)> {
         return None;
     }
     let mut i = start + 1;
-    let mut out = String::new();
+    let mut out = String::with_capacity(64);
     while i < bytes.len() {
         let b = bytes[i];
         if b == b'"' {
@@ -268,7 +268,12 @@ pub fn open_url_in_default_browser(url: &str) -> Result<(), String> {
             }
         }
         match cmd.spawn() {
-            Ok(_) => return Ok(()),
+            Ok(mut child) => {
+                std::thread::spawn(move || {
+                    let _ = child.wait();
+                });
+                return Ok(());
+            }
             Err(err) => last_err = Some(format!("{bin}: {err}")),
         }
     }

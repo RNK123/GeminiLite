@@ -62,6 +62,12 @@ if pgrep -f "$PROFILE_DIR" >/dev/null 2>&1 || pgrep -f 'gemini\.google\.com/app'
     fi
 fi
 
+# Purge les caches Service Worker potentiellement corrompus (anti-1211) sans toucher aux Cookies Google
+if [[ -d "${PROFILE_DIR}/Default/Service Worker" ]]; then
+    rm -rf "${PROFILE_DIR}/Default/Service Worker/CacheStorage" \
+           "${PROFILE_DIR}/Default/Service Worker/ScriptCache"
+fi
+
 EXT_VER="$(sed -n 's/.*"version"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' extension/manifest.json | head -n1)"
 echo "==> Compilation et installation de GeminiLite (extension v${EXT_VER:-?})..."
 make install

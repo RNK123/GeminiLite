@@ -3,19 +3,28 @@
 const NATIVE_HOST = "com.geminilite.opener";
 const DEDUP_WINDOW_MS = 1500;
 const CHILD_TAB_TTL_MS = 15000;
-const AUTH_HOSTS = new Set(["accounts.google.com", "accounts.youtube.com", "consent.google.com", "ogs.google.com", "gds.google.com"]);
+const AUTH_HOSTS = new Set([
+  "accounts.google.com",
+  "accounts.youtube.com",
+  "consent.google.com",
+  "ogs.google.com",
+  "gds.google.com",
+]);
 
 const recentUrls = new Map();
 const geminiChildTabs = new Map();
 
-const isGeminiPageUrl = (raw) => typeof raw === "string" && raw.startsWith("https://gemini.google.com/");
-const quiet = (res) => { if (res && typeof res.catch === "function") res.catch(() => {}); };
+const isGeminiPageUrl = (raw) =>
+  typeof raw === "string" && (raw.startsWith("https://gemini.google.com/") || raw === "https://gemini.google.com");
+const quiet = (res) => {
+  if (res && typeof res.catch === "function") res.catch(() => {});
+};
 
 function isExternalHttpUrl(raw) {
-  if (typeof raw !== "string" || !raw) return false;
+  if (typeof raw !== "string" || !raw || isGeminiPageUrl(raw)) return false;
+  if (!raw.startsWith("https://") && !raw.startsWith("http://")) return false;
   try {
     const u = new URL(raw);
-    if (u.protocol !== "http:" && u.protocol !== "https:") return false;
     const h = u.hostname.toLowerCase();
     return h !== "gemini.google.com" && !h.endsWith(".gemini.google.com") && !AUTH_HOSTS.has(h);
   } catch (_) {
@@ -46,7 +55,9 @@ function openExternal(url) {
 function routeTab(tabId, url) {
   if (isExternalHttpUrl(url)) {
     openExternal(url);
-    try { quiet(chrome.tabs.remove(tabId)); } catch (_) {}
+    try {
+      quiet(chrome.tabs.remove(tabId));
+    } catch (_) {}
   }
 }
 

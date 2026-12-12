@@ -3,18 +3,24 @@ use std::fs;
 use std::path::Path;
 
 const DISABLED_EXT_IDS: [&str; 2] = [
-    "blockjmkbacgjkknlgpkjjiijinjdanf", // built-in uBlock Origin (replaced by GeminiLite DNR + perf.js)
+    "blockjmkbacgjkknlgpkjjiijinjdanf", // built-in uBlock Origin (replaced by GeminiLite DNR)
     "jfnekidfgkhnfagaabpddmioknbjglgp", // built-in extstore_fixups (unused in Gemini --app mode)
 ];
 const DISABLED_EXT_OBJ: &str = r#"{"state":0,"disable_reasons":[1],"preferences":{}}"#;
-const INITIAL_PREFERENCES: &[u8] = br#"{"extensions":{"settings":{"blockjmkbacgjkknlgpkjjiijinjdanf":{"state":0,"disable_reasons":[1],"preferences":{}},"jfnekidfgkhnfagaabpddmioknbjglgp":{"state":0,"disable_reasons":[1],"preferences":{}}}}}"#;
+const INITIAL_PREFERENCES: &[u8] = br#"{"extensions":{"settings":{"blockjmkbacgjkknlgpkjjiijinjdanf":{"state":0,"disable_reasons":[1],"preferences":{}},"jfnekidfgkhnfagaabpddmioknbjglgp":{"state":0,"disable_reasons":[1],"preferences":{}}}},"helium":{"noise":{"enabled":false}},"net":{"network_prediction_options":0},"profile":{"cookie_controls_mode":0}}"#;
+const SW_MIGRATION_MARKER: &str = ".gl-anti1211-v2";
 
 /// Prepares an isolated GeminiLite profile before launching Helium:
 /// - Skips all mutations if `SingletonLock` exists (profile currently in use).
-/// - Pre-initializes or atomically patches `Default/Preferences` to disable Helium's
-///   built-in `uBlock Origin` component extension (which otherwise loads 52 MB of data
-///   and runs synchronous `webRequestBlocking` on every Gemini request) while leaving
-///   all other preferences untouched.
+/// - Runs a one-time Service Worker cache cleanup (`.gl-anti1211-v2`) removing stale
+///   `Default/Service Worker/{CacheStorage,ScriptCache}` while leaving `Cookies` untouched.
+/// - Pre-initializes or atomically patches `Default/Preferences` to:
+///   1. Disable Helium's built-in `uBlock Origin` & `extstore_fixups` component extensions.
+///   2. Disable `helium.noise.enabled` (`false`) so canvas/audio/CPU anti-fingerprinting noise
+///      does not corrupt Google BotGuard/WAA attestation (`StreamGenerate` error 1211).
+///   3. Set `profile.cookie_controls_mode` to `0` (`kOff`) so cross-domain Google auth/WAA
+///      cookies (`gemini.google.com` <-> `jnn-pa.googleapis.com` / `googleusercontent.com`) work.
+///   4. Set `net.network_prediction_options` to `0` (`kStandard`) for DNS/TLS preconnect.
 pub fn prepare_isolated_profile(profile_dir: &Path) {
     // Chromium's SingletonLock is typically a dangling symlink, so use symlink_metadata().
     if fs::symlink_metadata(profile_dir.join("SingletonLock")).is_ok() {
@@ -22,6 +28,14 @@ pub fn prepare_isolated_profile(profile_dir: &Path) {
     }
 
     let default_dir = profile_dir.join("Default");
+    let marker_path = profile_dir.join(SW_MIGRATION_MARKER);
+    if !marker_path.exists() && fs::create_dir_all(profile_dir).is_ok() {
+        let sw_dir = default_dir.join("Service Worker");
+        let _ = fs::remove_dir_all(sw_dir.join("CacheStorage"));
+        let _ = fs::remove_dir_all(sw_dir.join("ScriptCache"));
+        let _ = fs::write(&marker_path, b"v3.8.0\n");
+    }
+
     let prefs_path = default_dir.join("Preferences");
 
     match fs::read(&prefs_path) {
@@ -71,6 +85,13 @@ struct Scan {
     extensions: ObjState,
     settings: ObjState,
     disabled: [ExtScan; 2],
+    profile: ObjState,
+    cookie_controls_mode: Option<(usize, usize)>,
+    helium: ObjState,
+    helium_noise: ObjState,
+    helium_noise_enabled: Option<(usize, usize)>,
+    net: ObjState,
+    network_prediction_options: Option<(usize, usize)>,
 }
 
 struct Edit {
@@ -88,18 +109,14 @@ fn insert_into(span: ObjSpan, chunk: impl Into<Cow<'static, str>>) -> Edit {
     }
 }
 
+fn is_span_eq(bytes: &[u8], span: Option<(usize, usize)>, expected: &[u8]) -> bool {
+    span.is_some_and(|(s, e)| trim_ascii(&bytes[s..e]) == expected)
+}
+
 fn patch_preferences_bytes(bytes: &[u8]) -> PatchOutcome {
     let Some(scan) = scan_root(bytes) else {
         return PatchOutcome::Untouched;
     };
-
-    if scan
-        .disabled
-        .iter()
-        .all(|ext| is_ext_clean(bytes, ext.obj, &ext.fields))
-    {
-        return PatchOutcome::AlreadyClean;
-    }
 
     if matches!(scan.extensions, ObjState::Invalid)
         || matches!(scan.settings, ObjState::Invalid)
@@ -107,64 +124,143 @@ fn patch_preferences_bytes(bytes: &[u8]) -> PatchOutcome {
             .disabled
             .iter()
             .any(|ext| matches!(ext.obj, ObjState::Invalid))
+        || matches!(scan.profile, ObjState::Invalid)
+        || matches!(scan.helium, ObjState::Invalid)
+        || matches!(scan.helium_noise, ObjState::Invalid)
+        || matches!(scan.net, ObjState::Invalid)
     {
         return PatchOutcome::Untouched;
     }
 
-    let mut edits: Vec<Edit> = Vec::with_capacity(6);
-    let mut missing_entries = Vec::with_capacity(DISABLED_EXT_IDS.len());
+    let exts_clean = scan
+        .disabled
+        .iter()
+        .all(|ext| is_ext_clean(bytes, ext.obj, &ext.fields));
+    let cookie_clean = matches!(scan.profile, ObjState::Found(_))
+        && is_span_eq(bytes, scan.cookie_controls_mode, b"0");
+    let noise_clean = matches!(scan.helium, ObjState::Found(_))
+        && matches!(scan.helium_noise, ObjState::Found(_))
+        && is_span_eq(bytes, scan.helium_noise_enabled, b"false");
+    let net_clean = matches!(scan.net, ObjState::Found(_))
+        && is_span_eq(bytes, scan.network_prediction_options, b"0");
 
-    for (id, ext) in DISABLED_EXT_IDS.iter().zip(scan.disabled.iter()) {
-        if let ObjState::Found(obj) = ext.obj {
-            let mut inserts = String::new();
-            for ((key, val), existing) in [("state", "0"), ("disable_reasons", "[1]"), ("preferences", "{}")]
-                .into_iter()
-                .zip(ext.fields)
-            {
-                if let Some((vs, ve)) = existing {
-                    if trim_ascii(&bytes[vs..ve]) != val.as_bytes() {
-                        edits.push(Edit {
-                            start: vs,
-                            end: ve,
-                            replacement: Cow::Borrowed(val),
-                        });
+    if exts_clean && cookie_clean && noise_clean && net_clean {
+        return PatchOutcome::AlreadyClean;
+    }
+
+    let mut edits: Vec<Edit> = Vec::with_capacity(10);
+    let mut root_inserts: Vec<String> = Vec::with_capacity(4);
+
+    if !exts_clean {
+        let mut missing_entries = Vec::with_capacity(DISABLED_EXT_IDS.len());
+        for (id, ext) in DISABLED_EXT_IDS.iter().zip(scan.disabled.iter()) {
+            if let ObjState::Found(obj) = ext.obj {
+                let mut inserts = String::new();
+                for ((key, val), existing) in
+                    [("state", "0"), ("disable_reasons", "[1]"), ("preferences", "{}")]
+                        .into_iter()
+                        .zip(ext.fields)
+                {
+                    if let Some((vs, ve)) = existing {
+                        if trim_ascii(&bytes[vs..ve]) != val.as_bytes() {
+                            edits.push(Edit {
+                                start: vs,
+                                end: ve,
+                                replacement: Cow::Borrowed(val),
+                            });
+                        }
+                    } else {
+                        if !obj.empty || !inserts.is_empty() {
+                            inserts.push(',');
+                        }
+                        inserts.push('"');
+                        inserts.push_str(key);
+                        inserts.push_str("\":");
+                        inserts.push_str(val);
                     }
-                } else {
-                    if !obj.empty || !inserts.is_empty() {
-                        inserts.push(',');
-                    }
-                    inserts.push('"');
-                    inserts.push_str(key);
-                    inserts.push_str("\":");
-                    inserts.push_str(val);
                 }
+                if !inserts.is_empty() {
+                    edits.push(insert_into(obj, inserts));
+                }
+            } else {
+                missing_entries.push(format!(r#""{id}":{DISABLED_EXT_OBJ}"#));
             }
-            if !inserts.is_empty() {
-                edits.push(insert_into(obj, inserts));
+        }
+
+        if !missing_entries.is_empty() {
+            let joined = missing_entries.join(",");
+            if let ObjState::Found(settings) = scan.settings {
+                let prefix = if settings.empty { "" } else { "," };
+                edits.push(insert_into(settings, format!("{prefix}{joined}")));
+            } else if let ObjState::Found(ext) = scan.extensions {
+                let prefix = if ext.empty { "" } else { "," };
+                edits.push(insert_into(ext, format!(r#"{prefix}"settings":{{{joined}}}"#)));
+            } else {
+                root_inserts.push(format!(r#""extensions":{{"settings":{{{joined}}}}}"#));
             }
-        } else {
-            missing_entries.push(format!(r#""{id}":{DISABLED_EXT_OBJ}"#));
         }
     }
 
-    if !missing_entries.is_empty() {
-        let joined = missing_entries.join(",");
-        if let ObjState::Found(settings) = scan.settings {
-            let prefix = if settings.empty { "" } else { "," };
-            edits.push(insert_into(settings, format!("{prefix}{joined}")));
-        } else if let ObjState::Found(ext) = scan.extensions {
-            let prefix = if ext.empty { "" } else { "," };
-            edits.push(insert_into(ext, format!(r#"{prefix}"settings":{{{joined}}}"#)));
+    if !cookie_clean {
+        if let Some((vs, ve)) = scan.cookie_controls_mode {
+            edits.push(Edit {
+                start: vs,
+                end: ve,
+                replacement: Cow::Borrowed("0"),
+            });
+        } else if let ObjState::Found(prof) = scan.profile {
+            let prefix = if prof.empty { "" } else { "," };
+            edits.push(insert_into(prof, format!(r#"{prefix}"cookie_controls_mode":0"#)));
         } else {
-            let prefix = if scan.root.empty { "" } else { "," };
+            root_inserts.push(r#""profile":{"cookie_controls_mode":0}"#.to_string());
+        }
+    }
+
+    if !noise_clean {
+        if let Some((vs, ve)) = scan.helium_noise_enabled {
+            edits.push(Edit {
+                start: vs,
+                end: ve,
+                replacement: Cow::Borrowed("false"),
+            });
+        } else if let ObjState::Found(noise) = scan.helium_noise {
+            let prefix = if noise.empty { "" } else { "," };
+            edits.push(insert_into(noise, format!(r#"{prefix}"enabled":false"#)));
+        } else if let ObjState::Found(hel) = scan.helium {
+            let prefix = if hel.empty { "" } else { "," };
+            edits.push(insert_into(hel, format!(r#"{prefix}"noise":{{"enabled":false}}"#)));
+        } else {
+            root_inserts.push(r#""helium":{"noise":{"enabled":false}}"#.to_string());
+        }
+    }
+
+    if !net_clean {
+        if let Some((vs, ve)) = scan.network_prediction_options {
+            edits.push(Edit {
+                start: vs,
+                end: ve,
+                replacement: Cow::Borrowed("0"),
+            });
+        } else if let ObjState::Found(net) = scan.net {
+            let prefix = if net.empty { "" } else { "," };
             edits.push(insert_into(
-                scan.root,
-                format!(r#"{prefix}"extensions":{{"settings":{{{joined}}}}}"#),
+                net,
+                format!(r#"{prefix}"network_prediction_options":0"#),
             ));
+        } else {
+            root_inserts.push(r#""net":{"network_prediction_options":0}"#.to_string());
         }
     }
 
-    edits.sort_unstable_by_key(|e| e.start);
+    if !root_inserts.is_empty() {
+        let prefix = if scan.root.empty { "" } else { "," };
+        edits.push(insert_into(
+            scan.root,
+            format!("{prefix}{}", root_inserts.join(",")),
+        ));
+    }
+
+    edits.sort_unstable_by_key(|e| (e.start, e.end));
 
     // Build patched document in a single allocation.
     let extra: usize = edits.iter().map(|e| e.replacement.len()).sum();
@@ -345,8 +441,6 @@ pub(crate) fn parse_value(bytes: &[u8], start: usize, depth: usize) -> Option<us
     }
 }
 
-/// Walks a JSON object at `obj_start` (which must point to `{`), validating all entries
-/// and invoking `on_field(key, val_start, depth)` to parse and optionally inspect each value.
 fn scan_object<F>(bytes: &[u8], obj_start: usize, depth: usize, mut on_field: F) -> Option<ObjSpan>
 where
     F: FnMut(&[u8], usize, usize) -> Option<usize>,
@@ -414,35 +508,66 @@ fn scan_root(bytes: &[u8]) -> Option<Scan> {
     let mut extensions = ObjState::Missing;
     let mut settings = ObjState::Missing;
     let mut disabled = [ExtScan::default(); 2];
+    let mut profile = ObjState::Missing;
+    let mut cookie_controls_mode = None;
+    let mut helium = ObjState::Missing;
+    let mut helium_noise = ObjState::Missing;
+    let mut helium_noise_enabled = None;
+    let mut net = ObjState::Missing;
+    let mut network_prediction_options = None;
 
-    let root = scan_object(bytes, start, 0, |key, vs, d| {
-        if key == b"extensions" {
-            scan_child_obj(bytes, vs, d, &mut extensions, |k, vs, d| {
-                if k == b"settings" {
-                    scan_child_obj(bytes, vs, d, &mut settings, |k, vs, d| {
-                        if let Some(idx) = DISABLED_EXT_IDS.iter().position(|id| k == id.as_bytes()) {
-                            let ext = &mut disabled[idx];
-                            scan_child_obj(bytes, vs, d, &mut ext.obj, |k, vs, d| {
-                                let ve = parse_value(bytes, vs, d)?;
-                                match k {
-                                    b"state" => ext.fields[0] = Some((vs, ve)),
-                                    b"disable_reasons" => ext.fields[1] = Some((vs, ve)),
-                                    b"preferences" => ext.fields[2] = Some((vs, ve)),
-                                    _ => {}
-                                }
-                                Some(ve)
-                            })
-                        } else {
-                            parse_value(bytes, vs, d)
-                        }
-                    })
-                } else {
-                    parse_value(bytes, vs, d)
-                }
-            })
-        } else {
-            parse_value(bytes, vs, d)
-        }
+    let root = scan_object(bytes, start, 0, |key, vs, d| match key {
+        b"extensions" => scan_child_obj(bytes, vs, d, &mut extensions, |k, vs, d| {
+            if k == b"settings" {
+                scan_child_obj(bytes, vs, d, &mut settings, |k, vs, d| {
+                    if let Some(idx) = DISABLED_EXT_IDS.iter().position(|id| k == id.as_bytes()) {
+                        let ext = &mut disabled[idx];
+                        scan_child_obj(bytes, vs, d, &mut ext.obj, |k, vs, d| {
+                            let ve = parse_value(bytes, vs, d)?;
+                            match k {
+                                b"state" => ext.fields[0] = Some((vs, ve)),
+                                b"disable_reasons" => ext.fields[1] = Some((vs, ve)),
+                                b"preferences" => ext.fields[2] = Some((vs, ve)),
+                                _ => {}
+                            }
+                            Some(ve)
+                        })
+                    } else {
+                        parse_value(bytes, vs, d)
+                    }
+                })
+            } else {
+                parse_value(bytes, vs, d)
+            }
+        }),
+        b"profile" => scan_child_obj(bytes, vs, d, &mut profile, |k, vs, d| {
+            let ve = parse_value(bytes, vs, d)?;
+            if k == b"cookie_controls_mode" {
+                cookie_controls_mode = Some((vs, ve));
+            }
+            Some(ve)
+        }),
+        b"helium" => scan_child_obj(bytes, vs, d, &mut helium, |k, vs, d| {
+            if k == b"noise" {
+                scan_child_obj(bytes, vs, d, &mut helium_noise, |k, vs, d| {
+                    let ve = parse_value(bytes, vs, d)?;
+                    if k == b"enabled" {
+                        helium_noise_enabled = Some((vs, ve));
+                    }
+                    Some(ve)
+                })
+            } else {
+                parse_value(bytes, vs, d)
+            }
+        }),
+        b"net" => scan_child_obj(bytes, vs, d, &mut net, |k, vs, d| {
+            let ve = parse_value(bytes, vs, d)?;
+            if k == b"network_prediction_options" {
+                network_prediction_options = Some((vs, ve));
+            }
+            Some(ve)
+        }),
+        _ => parse_value(bytes, vs, d),
     })?;
     if skip_ws(bytes, root.end) != bytes.len() {
         return None;
@@ -452,6 +577,13 @@ fn scan_root(bytes: &[u8]) -> Option<Scan> {
         extensions,
         settings,
         disabled,
+        profile,
+        cookie_controls_mode,
+        helium,
+        helium_noise,
+        helium_noise_enabled,
+        net,
+        network_prediction_options,
     })
 }
 
@@ -487,49 +619,49 @@ mod tests {
     }
 
     #[test]
-    fn test_patch_existing_enabled_ublock_preserves_other_keys() {
+    fn test_patch_existing_profile_enforces_anti1211_and_preserves_other_keys() {
         let raw = r#"{
             "account_info": [{"email": "user@example.com", "note": "escaped \"quote\" \\"}],
             "extensions": {
                 "settings": {
-                    "fecmjonhehjpcbaknajinojjhgkeanpg": {
+                    "hgnhmoommlnhfljgoijnplbefookaepa": {
                         "disable_reasons": [],
                         "path": "/home/eren/.local/share/gemini-lite/extension"
                     },
                     "blockjmkbacgjkknlgpkjjiijinjdanf": {
                         "disable_reasons": [],
                         "location": 5,
-                        "preferences": {
-                            "enable_a_ping": false,
-                            "net.network_prediction_options": 2
-                        }
+                        "preferences": {"enable_a_ping": false}
                     }
                 }
             },
-            "profile": {"name": "GeminiLite"}
+            "helium": {"noise": {"enabled": true, "canvas": true}, "services": {"enabled": false}},
+            "net": {"http_server_properties": {}, "network_prediction_options": 2},
+            "profile": {"name": "GeminiLite", "cookie_controls_mode": 1}
         }"#;
 
         let PatchOutcome::Patched(patched) = patch_str(raw) else {
             panic!("expected Patched");
         };
-        let patched_str = String::from_utf8(patched).unwrap();
-        assert!(is_valid_root_object(patched_str.as_bytes()));
-        assert!(patched_str.contains(r#""email": "user@example.com""#));
-        assert!(patched_str.contains(r#""name": "GeminiLite""#));
-        assert!(patched_str.contains("fecmjonhehjpcbaknajinojjhgkeanpg"));
-
-        // Second pass must detect it is already clean and avoid rewriting.
-        assert_eq!(patch_str(&patched_str), PatchOutcome::AlreadyClean);
+        let s = String::from_utf8(patched).unwrap();
+        assert!(is_valid_root_object(s.as_bytes()));
+        assert!(s.contains(r#""email": "user@example.com""#));
+        assert!(s.contains(r#""name": "GeminiLite""#));
+        assert!(s.contains("hgnhmoommlnhfljgoijnplbefookaepa"));
+        assert!(s.contains(r#""services": {"enabled": false}"#));
+        assert!(s.contains(r#""http_server_properties": {}"#));
+        assert!(s.contains(r#""cookie_controls_mode": 0"#) || s.contains(r#""cookie_controls_mode":0"#));
+        assert!(s.contains(r#""enabled": false"#) || s.contains(r#""enabled":false"#));
+        assert!(s.contains(r#""network_prediction_options": 0"#) || s.contains(r#""network_prediction_options":0"#));
+        assert_eq!(patch_str(&s), PatchOutcome::AlreadyClean);
     }
 
     #[test]
     fn test_patch_handles_omitted_state_vs_state_one() {
-        // Chromium 158 omits "state" when keeping "disable_reasons": [1]: must be AlreadyClean.
-        let omitted_state = r#"{"extensions":{"settings":{"blockjmkbacgjkknlgpkjjiijinjdanf":{"disable_reasons":[1],"preferences":{}},"jfnekidfgkhnfagaabpddmioknbjglgp":{"disable_reasons":[1],"preferences":{}}}}}"#;
+        let omitted_state = r#"{"extensions":{"settings":{"blockjmkbacgjkknlgpkjjiijinjdanf":{"disable_reasons":[1],"preferences":{}},"jfnekidfgkhnfagaabpddmioknbjglgp":{"disable_reasons":[1],"preferences":{}}}},"helium":{"noise":{"enabled":false}},"net":{"network_prediction_options":0},"profile":{"cookie_controls_mode":0}}"#;
         assert_eq!(patch_str(omitted_state), PatchOutcome::AlreadyClean);
 
-        // If "state": 1 is explicitly present alongside disable_reasons: [1], must patch to state: 0.
-        let state_one = r#"{"extensions":{"settings":{"blockjmkbacgjkknlgpkjjiijinjdanf":{"state":1,"disable_reasons":[1],"preferences":{}},"jfnekidfgkhnfagaabpddmioknbjglgp":{"disable_reasons":[1],"preferences":{}}}}}"#;
+        let state_one = r#"{"extensions":{"settings":{"blockjmkbacgjkknlgpkjjiijinjdanf":{"state":1,"disable_reasons":[1],"preferences":{}},"jfnekidfgkhnfagaabpddmioknbjglgp":{"disable_reasons":[1],"preferences":{}}}},"helium":{"noise":{"enabled":false}},"net":{"network_prediction_options":0},"profile":{"cookie_controls_mode":0}}"#;
         let PatchOutcome::Patched(patched) = patch_str(state_one) else {
             panic!("expected Patched when state is 1");
         };
@@ -540,62 +672,65 @@ mod tests {
     }
 
     #[test]
-    fn test_patch_preserves_other_sections_and_inserts_missing_ublock() {
-        let raw = r#"{"net":{"network_prediction_options":2},"theme":1}"#;
-        let PatchOutcome::Patched(patched) = patch_str(raw) else {
-            panic!("expected Patched");
-        };
-        let patched_str = String::from_utf8(patched).unwrap();
-        assert!(is_valid_root_object(patched_str.as_bytes()));
-        assert!(patched_str.contains(r#""theme":1"#));
-        assert!(patched_str.contains(r#""network_prediction_options":2"#));
-        for id in DISABLED_EXT_IDS {
-            assert!(patched_str.contains(id));
+    fn test_patch_empty_and_partial_objects() {
+        for raw in [
+            "{}",
+            r#"{"theme":1}"#,
+            r#"{"helium":{},"net":{},"profile":{},"extensions":{"settings":{"blockjmkbacgjkknlgpkjjiijinjdanf":{}}}}"#,
+            r#"{"helium":{"noise":{}}}"#,
+        ] {
+            let PatchOutcome::Patched(patched) = patch_str(raw) else {
+                panic!("expected Patched for {raw}");
+            };
+            let s = String::from_utf8(patched).unwrap();
+            assert!(is_valid_root_object(s.as_bytes()), "invalid json: {s}");
+            for id in DISABLED_EXT_IDS {
+                assert!(s.contains(id));
+            }
+            assert_eq!(patch_str(&s), PatchOutcome::AlreadyClean);
         }
-        assert_eq!(patch_str(&patched_str), PatchOutcome::AlreadyClean);
-    }
-
-    #[test]
-    fn test_patch_empty_root_inserts_ublock() {
-        let PatchOutcome::Patched(patched) = patch_str("{}") else {
-            panic!("expected Patched on empty root");
-        };
-        let patched_str = String::from_utf8(patched).unwrap();
-        assert!(is_valid_root_object(patched_str.as_bytes()));
-        assert_eq!(patch_str(&patched_str), PatchOutcome::AlreadyClean);
-    }
-
-    #[test]
-    fn test_patch_empty_ublock_object_inserts_all_fields() {
-        let raw = r#"{"extensions":{"settings":{"blockjmkbacgjkknlgpkjjiijinjdanf":{}}}}"#;
-        let PatchOutcome::Patched(patched) = patch_str(raw) else {
-            panic!("expected Patched");
-        };
-        let patched_str = String::from_utf8(patched).unwrap();
-        assert!(is_valid_root_object(patched_str.as_bytes()));
-        assert_eq!(patch_str(&patched_str), PatchOutcome::AlreadyClean);
     }
 
     #[test]
     fn test_patch_does_not_touch_corrupt_json_or_wrong_types() {
-        assert_eq!(patch_str("{not valid json"), PatchOutcome::Untouched);
-        assert_eq!(patch_str("{}{}"), PatchOutcome::Untouched);
-        assert_eq!(patch_str("[]"), PatchOutcome::Untouched);
-        assert_eq!(patch_str(r#"{"extensions":123}"#), PatchOutcome::Untouched);
+        for bad in [
+            "{not valid json",
+            "{}{}",
+            "[]",
+            r#"{"extensions":123}"#,
+            r#"{"profile":"wrong"}"#,
+            r#"{"helium":true}"#,
+            r#"{"helium":{"noise":[]}}"#,
+            r#"{"net":42}"#,
+        ] {
+            assert_eq!(patch_str(bad), PatchOutcome::Untouched, "should not touch {bad}");
+        }
     }
 
     #[test]
-    fn test_prepare_isolated_profile_fresh_and_singleton_lock_guard() {
+    fn test_prepare_isolated_profile_sw_purge_and_singleton_lock_guard() {
         let base = std::env::temp_dir().join(format!("gl_prefs_ut_{}", std::process::id()));
         let _ = fs::remove_dir_all(&base);
 
-        // 1. Fresh profile gets pre-initialized Preferences.
-        let p_fresh = base.join("fresh");
-        fs::create_dir_all(&p_fresh).unwrap();
-        prepare_isolated_profile(&p_fresh);
-        let prefs = fs::read_to_string(p_fresh.join("Default/Preferences")).unwrap();
-        assert!(is_valid_root_object(prefs.as_bytes()));
+        // 1. Existing profile with tainted SW cache + Cookies: SW caches purged once, Cookies kept.
+        let p_mig = base.join("mig");
+        let sw_cache = p_mig.join("Default/Service Worker/CacheStorage/blob");
+        let sw_script = p_mig.join("Default/Service Worker/ScriptCache/js");
+        let cookies = p_mig.join("Default/Cookies");
+        fs::create_dir_all(&sw_cache).unwrap();
+        fs::create_dir_all(&sw_script).unwrap();
+        fs::write(&cookies, b"SQLite format 3").unwrap();
+        prepare_isolated_profile(&p_mig);
+        assert!(!p_mig.join("Default/Service Worker/CacheStorage").exists());
+        assert!(!p_mig.join("Default/Service Worker/ScriptCache").exists());
+        assert!(cookies.exists(), "Cookies must never be deleted");
+        let prefs = fs::read_to_string(p_mig.join("Default/Preferences")).unwrap();
         assert_eq!(patch_str(&prefs), PatchOutcome::AlreadyClean);
+
+        // Second launch does not delete newly created SW cache once marker exists.
+        fs::create_dir_all(&sw_cache).unwrap();
+        prepare_isolated_profile(&p_mig);
+        assert!(sw_cache.exists());
 
         // 2. Existing profile with SingletonLock (dangling symlink) is NOT touched.
         let p_locked = base.join("locked");

@@ -32,8 +32,8 @@ logs:
 check:
 	cargo clippy --all-targets -- -D warnings
 	@if command -v node >/dev/null 2>&1; then \
-		for f in extension/*.js tests/*.js; do node --check "$$f" || exit 1; done; \
-		node -e 'for (const f of ["extension/manifest.json","extension/rules.json"]) JSON.parse(require("fs").readFileSync(f,"utf8")); console.log("Extension JS/JSON check OK");'; \
+		for f in extension/*.js tests/*.js preview/*.mjs scripts/*.mjs; do node --check "$$f" || exit 1; done; \
+		node -e 'for (const f of ["extension/manifest.json","extension/rules.json"]) JSON.parse(require("fs").readFileSync(f,"utf8")); console.log("Extension & scripts JS/JSON check OK");'; \
 	fi
 
 install: $(TARGET)

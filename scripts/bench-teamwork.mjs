@@ -165,88 +165,57 @@ function buildGeminiFixtureHtml(cleanCss) {
 }
 
 function benchmarkPerfJsVm(perfSource, runs) {
-  let passThroughFetch = 0;
-  let passThroughBeacon = 0;
-  let passThroughMatchMedia = 0;
+  const script = new vm.Script(perfSource, { filename: 'perf.js' });
 
-  class FakeResponse {
-    constructor(body, init = {}) {
-      this.body = body;
-      this.status = init.status ?? 200;
-      this.statusText = init.statusText ?? 'OK';
-    }
+  function makeSandbox(rawUiVal) {
+    const classes = new Set();
+    const origFetch = () => Promise.resolve({ status: 200 });
+    const origBeacon = () => true;
+    const origMatchMedia = (q) => ({ matches: false, media: q });
+    const sandbox = {
+      location: { hostname: 'gemini.google.com', href: 'https://gemini.google.com/app' },
+      document: {
+        documentElement: {
+          classList: {
+            contains: (c) => classes.has(c),
+            add: (c) => classes.add(c),
+            remove: (c) => classes.delete(c),
+          },
+        },
+      },
+      localStorage: { getItem: (k) => (k === 'gl_raw_ui' ? rawUiVal : null) },
+      navigator: { sendBeacon: origBeacon },
+      fetch: origFetch,
+      matchMedia: origMatchMedia,
+      classes,
+      origFetch,
+      origBeacon,
+      origMatchMedia,
+    };
+    sandbox.window = sandbox;
+    sandbox.globalThis = sandbox;
+    return vm.createContext(sandbox);
   }
 
-  const sandbox = {
-    location: { hostname: 'gemini.google.com', href: 'https://gemini.google.com/app' },
-    document: { documentElement: { classList: { contains: () => false, add() {} } } },
-    localStorage: { getItem: () => null },
-    navigator: {
-      sendBeacon: () => { passThroughBeacon += 1; return true; },
-    },
-    fetch: () => { passThroughFetch += 1; return Promise.resolve(new FakeResponse('', { status: 200 })); },
-    matchMedia: (q) => { passThroughMatchMedia += 1; return { matches: false, media: q }; },
-    PerformanceObserver: class {},
-    ReportingObserver: class {},
-    performance: { setResourceTimingBufferSize() {}, clearResourceTimings() {} },
-    Response: FakeResponse,
-    TextEncoder,
-    Symbol,
-    Object,
-    Array,
-    Promise,
-    Set,
-    Map,
-    RegExp,
-    ArrayBuffer,
-    URL,
-  };
-  sandbox.window = sandbox;
-  sandbox.globalThis = sandbox;
+  // Anti-1211 & anti-gaming verification: perf.js must sync gl-raw-ui without monkey-patching built-ins
+  const ctxClean = makeSandbox(null);
+  script.runInContext(ctxClean);
+  assert.equal(ctxClean.classes.has('gl-raw-ui'), false, 'gl-raw-ui must be absent by default');
+  assert.equal(ctxClean.fetch, ctxClean.origFetch, 'fetch must remain untouched (anti-1211)');
+  assert.equal(ctxClean.navigator.sendBeacon, ctxClean.origBeacon, 'sendBeacon must remain untouched (anti-1211)');
+  assert.equal(ctxClean.matchMedia, ctxClean.origMatchMedia, 'matchMedia must remain untouched (anti-1211)');
 
-  vm.runInNewContext(perfSource, sandbox, { filename: 'perf.js' });
+  const ctxRaw = makeSandbox('1');
+  script.runInContext(ctxRaw);
+  assert.equal(ctxRaw.classes.has('gl-raw-ui'), true, 'gl-raw-ui must be added when gl_raw_ui === "1"');
 
-  const urls = [
-    'https://gemini.google.com/_/BardChatUi/data/assistant.lamda.BardFrontendService/StreamGenerate?rt=c',
-    '/_/BardChatUi/data/batchexecute?rpcids=abc',
-    'https://play.google.com/log?format=json',
-    'https://firebaselogging-pa.googleapis.com/v1/firelog/legacy/batchlog',
-    'https://clientmetrics-pa.googleapis.com/v1/metrics',
-    'https://gemini.google.com/gen_204?atyp=csi',
-    '/gen_204?rt=x',
-    'https://www.google.com/generate_204',
-    'https://analytics.google.com/g/collect?v=2',
-    'https://lh3.googleusercontent.com/a/avatar.png',
-    'data:image/png;base64,iVBORw0KGgo=',
-    'blob:https://gemini.google.com/1234-5678',
-  ];
-
-  // Anti-gaming verification
-  passThroughFetch = 0;
-  passThroughBeacon = 0;
-  passThroughMatchMedia = 0;
-  for (const u of urls) {
-    sandbox.fetch(u);
-    sandbox.navigator.sendBeacon(u, 'x');
-  }
-  assert.equal(passThroughFetch, 5, `Expected 5 allowed fetch URLs, got ${passThroughFetch}`);
-  assert.equal(passThroughBeacon, 5, `Expected 5 allowed sendBeacon URLs, got ${passThroughBeacon}`);
-  const mmReduced = sandbox.matchMedia('(prefers-reduced-motion: reduce)');
-  assert.equal(mmReduced.matches, true, 'prefers-reduced-motion: reduce must match');
-  assert.equal(passThroughMatchMedia, 0, 'reduced-motion query should be intercepted');
-  sandbox.matchMedia('(max-width: 768px)');
-  assert.equal(passThroughMatchMedia, 1, 'non-motion media query must pass through');
-
+  const hotCtx = makeSandbox('1');
   const runBatch = () => {
     let acc = 0;
     for (let r = 0; r < 180; r++) {
-      for (let i = 0; i < urls.length; i++) {
-        const u = urls[i];
-        if (sandbox.fetch(u)) acc += 1;
-        if (sandbox.navigator.sendBeacon(u)) acc += 1;
-      }
-      if (sandbox.matchMedia('(prefers-reduced-motion: reduce)').matches) acc += 1;
-      if (sandbox.matchMedia('(min-width: 1024px)')) acc += 1;
+      hotCtx.classes.clear();
+      script.runInContext(hotCtx);
+      if (hotCtx.classes.has('gl-raw-ui')) acc += 1;
     }
     return acc;
   };
@@ -256,7 +225,7 @@ function benchmarkPerfJsVm(perfSource, runs) {
   for (let i = 0; i < runs; i++) {
     const t0 = performance.now();
     const acc = runBatch();
-    assert.ok(acc > 0);
+    assert.equal(acc, 180);
     samples.push(performance.now() - t0);
   }
   return median(samples);
@@ -373,7 +342,7 @@ async function benchmarkBrowserCleanJs(cleanCss, perfJs, cleanJs, runs) {
           const el = document.getElementById(id);
           if (!el) return false;
           const st = getComputedStyle(el);
-          return st.display === 'none' || st.visibility === 'hidden' || el.hasAttribute('data-gl-hide') || el.classList.contains('gl-hide');
+          return st.display === 'none' || st.visibility === 'hidden' || el.getAttribute('data-gl-hidden') === '1';
         };
         return {
           dt,
@@ -454,8 +423,8 @@ async function benchmarkBrowserCleanJs(cleanCss, perfJs, cleanJs, runs) {
         void document.body.offsetHeight;
         const dt = performance.now() - t0;
         const items = [...lastMenu.querySelectorAll('[role="menuitem"]')];
-        const hiddenHelp = items.filter((el) => el.textContent === 'Aide' && (getComputedStyle(el).display === 'none' || el.classList.contains('gl-hide'))).length;
-        const visibleSettings = items.filter((el) => el.textContent === 'Contexte personnel' && getComputedStyle(el).display !== 'none' && !el.classList.contains('gl-hide')).length;
+        const hiddenHelp = items.filter((el) => el.textContent === 'Aide' && (getComputedStyle(el).display === 'none' || el.getAttribute('data-gl-hidden') === '1')).length;
+        const visibleSettings = items.filter((el) => el.textContent === 'Contexte personnel' && getComputedStyle(el).display !== 'none' && el.getAttribute('data-gl-hidden') !== '1').length;
         return { dt, hiddenHelp, visibleSettings };
       })()`);
       assert.ok(navMenuRes.hiddenHelp >= 5, `Anti-gaming: expected >=5 hidden menu 'Aide' items, got ${navMenuRes.hiddenHelp}`);

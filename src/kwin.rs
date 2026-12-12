@@ -62,7 +62,7 @@ fn runtime_dir() -> PathBuf {
 
 fn build_action_js(action: Action, on_done_js: &str) -> String {
     format!(
-        r#"(function(){{var wins=workspace.windowList(),target=null;for(var i=0;i<wins.length;i++){{var w=wins[i],df=w.desktopFileName;if(df&&df.toLowerCase()==="gemini-lite"){{target=w;break;}}var rc=w.resourceClass;if(rc&&rc.toLowerCase().indexOf("gemini.google.com")!==-1){{target=w;break;}}var rn=w.resourceName;if(rn&&rn.toLowerCase().indexOf("gemini.google.com")!==-1){{target=w;break;}}}}var found=false;if(target){{found=true;var action="{}";if(action==="close"){{target.closeWindow();}}else if(action==="toggle"&&workspace.activeWindow===target&&!target.minimized){{target.minimized=true;}}else{{target.minimized=false;workspace.activeWindow=target;}}}}{}}})();"#,
+        r#"(function(){{var wins=workspace.windowList(),target=null;for(var i=0;i<wins.length;i++){{var w=wins[i],df=w.desktopFileName;if(df&&df.toLowerCase()==="gemini-lite"){{target=w;break;}}var rc=w.resourceClass;if(rc){{var rcl=rc.toLowerCase();if(rcl==="gemini-lite"||rcl.indexOf("gemini.google.com")!==-1){{target=w;break;}}}}var rn=w.resourceName;if(rn){{var rnl=rn.toLowerCase();if(rnl==="gemini-lite"||rnl.indexOf("gemini.google.com")!==-1){{target=w;break;}}}}}}var found=false;if(target){{found=true;var action="{}";if(action==="close"){{target.closeWindow();}}else if(action==="toggle"&&workspace.activeWindow===target&&!target.minimized){{target.minimized=true;}}else{{target.minimized=false;workspace.activeWindow=target;}}}}{}}})();"#,
         action.as_str(),
         on_done_js
     )

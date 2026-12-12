@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -11,10 +12,10 @@ pub fn log_path(data_dir: &Path) -> PathBuf {
 }
 
 pub fn append_entry(data_dir: &Path, level: &str, component: &str, message: &str) {
-    let path = log_path(data_dir);
-    if fs::create_dir_all(data_dir).is_err() {
+    if !data_dir.is_dir() && fs::create_dir_all(data_dir).is_err() {
         return;
     }
+    let path = log_path(data_dir);
 
     if let Ok(meta) = fs::metadata(&path)
         && meta.len() > MAX_LOG_BYTES
@@ -31,7 +32,11 @@ pub fn append_entry(data_dir: &Path, level: &str, component: &str, message: &str
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs())
         .unwrap_or(0);
-    let clean_msg = message.replace(['\r', '\n'], " ");
+    let clean_msg: Cow<'_, str> = if message.contains(['\r', '\n']) {
+        Cow::Owned(message.replace(['\r', '\n'], " "))
+    } else {
+        Cow::Borrowed(message)
+    };
 
     if let Ok(mut file) = OpenOptions::new().create(true).append(true).open(&path) {
         let _ = writeln!(file, "[{ts}] [{level}] [{component}] {clean_msg}");
@@ -45,9 +50,14 @@ pub fn read_recent(data_dir: &Path, limit: usize) -> Vec<String> {
     let Ok(content) = fs::read_to_string(log_path(data_dir)) else {
         return Vec::new();
     };
-    let lines: Vec<&str> = content.lines().collect();
-    let start = lines.len().saturating_sub(limit);
-    lines[start..].iter().map(|s| (*s).to_string()).collect()
+    let mut tail: Vec<String> = content
+        .lines()
+        .rev()
+        .take(limit)
+        .map(str::to_owned)
+        .collect();
+    tail.reverse();
+    tail
 }
 
 pub fn install_panic_hook(data_dir: PathBuf) {
@@ -75,7 +85,9 @@ mod tests {
         assert_eq!(lines.len(), 2);
         assert!(lines[0].contains("[INFO] [test] line one"));
         assert!(lines[1].contains("[ERROR] [test] line two"));
-        assert_eq!(read_recent(&dir, 1).len(), 1);
+        let last = read_recent(&dir, 1);
+        assert_eq!(last.len(), 1);
+        assert!(last[0].contains("[ERROR] [test] line two"));
 
         let _ = fs::remove_dir_all(&dir);
     }

@@ -10,8 +10,9 @@
   };
 
   try {
-    if (localStorage.getItem("gl_raw_ui") === "1" && docEl()) {
-      docEl().classList.add("gl-raw-ui");
+    const de = docEl();
+    if (de && !de.classList.contains("gl-raw-ui") && localStorage.getItem("gl_raw_ui") === "1") {
+      de.classList.add("gl-raw-ui");
     }
   } catch (_) {}
 
@@ -360,9 +361,11 @@
     return res;
   }
 
+  const EMPTY_NODES = [];
   function topLevelNodes(list) {
     const len = list.length;
-    if (len <= 1) return len === 1 ? [list[0]] : [];
+    if (len === 0) return EMPTY_NODES;
+    if (len === 1) return [list[0]];
     const set = new Set(list);
     const out = [];
     for (let i = 0; i < len; i++) {
@@ -818,6 +821,7 @@
     if (root.tagName === "TEXTAREA") {
       if (root.getAttribute("placeholder") === "Demandez à Gemini") {
         root.setAttribute("placeholder", "Demander à Gemini");
+        ssrPlaceholderDone = true;
       }
       return;
     }
@@ -827,6 +831,7 @@
     const ta = container && container.querySelector && container.querySelector("textarea");
     if (ta && ta.getAttribute("placeholder") === "Demandez à Gemini") {
       ta.setAttribute("placeholder", "Demander à Gemini");
+      ssrPlaceholderDone = true;
     }
   }
 
@@ -857,7 +862,7 @@
       }
 
       const tag = cur.tagName;
-      if (isHidden(cur) || isSkipNode(cur)) { zone = ZONE_SKIP; break; }
+      if (isSkipNode(cur) || isHidden(cur)) { zone = ZONE_SKIP; break; }
       if (cur === state.cachedOverlay || hasClass(cur, "cdk-overlay-container")) {
         state.cachedOverlay = cur; zone = ZONE_OVERLAY; matched = cur; break;
       }
@@ -977,10 +982,16 @@
         }
         if (!mutFlags.overlay && n.querySelector(MENU_PANEL_SEL)) mutFlags.overlay = true;
 
-        const navs = topLevelNodes(n.querySelectorAll(NAV_ROOT_SEL));
-        for (let k = 0; k < navs.length; k++) { observeTextRoot(navs[k]); pushNav(navs[k]); }
-        const hdrs = topLevelNodes(n.querySelectorAll(HEADER_SEL));
-        for (let k = 0; k < hdrs.length; k++) { observeTextRoot(hdrs[k]); pushHeader(hdrs[k]); }
+        const rawNavs = n.querySelectorAll(NAV_ROOT_SEL);
+        if (rawNavs.length > 0) {
+          const navs = topLevelNodes(rawNavs);
+          for (let k = 0; k < navs.length; k++) { observeTextRoot(navs[k]); pushNav(navs[k]); }
+        }
+        const rawHdrs = n.querySelectorAll(HEADER_SEL);
+        if (rawHdrs.length > 0) {
+          const hdrs = topLevelNodes(rawHdrs);
+          for (let k = 0; k < hdrs.length; k++) { observeTextRoot(hdrs[k]); pushHeader(hdrs[k]); }
+        }
 
         if (
           !mutFlags.disclaimer &&

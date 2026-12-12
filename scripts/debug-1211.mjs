@@ -20,6 +20,9 @@ const GEMINI_URL = "https://gemini.google.com/app";
 const args = new Set(process.argv.slice(2));
 const useNormalWindow = args.has("--normal") || args.has("--window");
 const disableExt = args.has("--no-ext");
+const rawHelium = args.has("--raw-helium");
+const ANTI_1211_DISABLE_FEATURES =
+  "HeliumNoise,HeliumNoiseCanvas,HeliumNoiseAudio,HeliumNoiseCpuCores,ForceThirdPartyCookieBlocking";
 
 const INTERESTING_URL_RE =
   /StreamGenerate|batchexecute|RotateCookies|ListAccounts|CheckConnection|waa-pa|jnn-pa|accounts\.google\.com|BardChatUi/i;
@@ -167,6 +170,21 @@ function readExtVersion() {
   }
 }
 
+function readSafeProfilePrefs() {
+  try {
+    const p = JSON.parse(fs.readFileSync(path.join(PROFILE_DIR, "Default", "Preferences"), "utf8"));
+    return {
+      heliumNoiseEnabled: p?.helium?.noise?.enabled ?? "default(true)",
+      cookieControlsMode: p?.profile?.cookie_controls_mode ?? "default(1=BlockThirdParty)",
+      networkPredictionOptions: p?.net?.network_prediction_options ?? "default(2=Disabled)",
+      ublockDisabled: Array.isArray(p?.extensions?.settings?.blockjmkbacgjkknlgpkjjiijinjdanf?.disable_reasons)
+        && p.extensions.settings.blockjmkbacgjkknlgpkjjiijinjdanf.disable_reasons.includes(1),
+    };
+  } catch {
+    return { status: "missing-or-unreadable" };
+  }
+}
+
 async function main() {
   if (typeof WebSocket !== "function") {
     console.error("Erreur: Node.js 22+ requis (WebSocket natif absent).");
@@ -186,6 +204,9 @@ async function main() {
     "--remote-allow-origins=*",
     `--user-data-dir=${PROFILE_DIR}`,
   ];
+  if (!rawHelium) {
+    launchArgs.push(`--disable-features=${ANTI_1211_DISABLE_FEATURES}`);
+  }
   if (disableExt) {
     launchArgs.push("--disable-extensions");
   } else if (fs.existsSync(EXT_DIR)) {
@@ -222,8 +243,10 @@ async function main() {
 
   const report = {
     mode: useNormalWindow ? "normal-window" : "app-mode (--app=)",
+    anti1211Flags: !rawHelium,
     extEnabled: !disableExt,
     extVersion: readExtVersion(),
+    profilePrefs: readSafeProfilePrefs(),
     jsSignals: null,
     blockedCookies: [],
     failedRequests: [],
@@ -384,7 +407,13 @@ async function main() {
               outer: [window.outerWidth, window.outerHeight],
             },
             ua: navigator.userAgent,
+            hardwareConcurrency: navigator.hardwareConcurrency,
             webdriver: navigator.webdriver,
+            nativeBuiltins: {
+              fetch: Function.prototype.toString.call(window.fetch).includes("[native code]"),
+              matchMedia: Function.prototype.toString.call(window.matchMedia).includes("[native code]"),
+              sendBeacon: Function.prototype.toString.call(navigator.sendBeacon).includes("[native code]"),
+            },
             cookieNames: document.cookie ? document.cookie.split(";").map(s => s.trim().split("=")[0]).filter(Boolean) : [],
           }))()`,
         },

@@ -2,12 +2,21 @@
   "use strict";
   if (location.hostname !== "gemini.google.com") return;
 
-  const AUTH_HOSTS = new Set(["accounts.google.com", "accounts.youtube.com", "consent.google.com", "ogs.google.com", "gds.google.com"]);
+  const AUTH_HOSTS = new Set([
+    "accounts.google.com",
+    "accounts.youtube.com",
+    "consent.google.com",
+    "ogs.google.com",
+    "gds.google.com",
+  ]);
 
   const resolveExternalUrl = (raw) => {
     if (typeof raw !== "string") return null;
     const trimmed = raw.trim();
-    if (!trimmed || trimmed.charAt(0) === "#") return null;
+    if (!trimmed) return null;
+    const c0 = trimmed.charCodeAt(0);
+    // O(1) zero-allocation fast-path for hash fragments and same-origin relative routes (/app/..., /gem/...)
+    if (c0 === 35 /* '#' */ || (c0 === 47 /* '/' */ && trimmed.charCodeAt(1) !== 47)) return null;
     try {
       const u = new URL(trimmed, location.href);
       if (u.protocol !== "http:" && u.protocol !== "https:") return null;
