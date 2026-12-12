@@ -31,7 +31,6 @@
   { "id": 3,  "priority": 1, "action": { "type": "block" }, "condition": { "urlFilter": "||play.googleapis.com/log^", "initiatorDomains": ["gemini.google.com"] } },
   { "id": 4,  "priority": 1, "action": { "type": "block" }, "condition": { "urlFilter": "||www.google.com/log^", "initiatorDomains": ["gemini.google.com"] } },
   { "id": 5,  "priority": 1, "action": { "type": "block" }, "condition": { "urlFilter": "||google.com/gen_204^", "initiatorDomains": ["gemini.google.com"] } },
-  { "id": 6,  "priority": 1, "action": { "type": "block" }, "condition": { "urlFilter": "||google.com/generate_204^", "initiatorDomains": ["gemini.google.com"] } },
   { "id": 7,  "priority": 1, "action": { "type": "block" }, "condition": { "urlFilter": "||google.com/pagead/", "initiatorDomains": ["gemini.google.com"] } },
   { "id": 8,  "priority": 1, "action": { "type": "block" }, "condition": { "urlFilter": "||google.fr/pagead/", "initiatorDomains": ["gemini.google.com"] } },
   { "id": 9,  "priority": 1, "action": { "type": "block" }, "condition": { "urlFilter": "||google.com/ccm/collect", "initiatorDomains": ["gemini.google.com"] } },

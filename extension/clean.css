@@ -240,11 +240,19 @@ html:not(.gl-raw-ui) {
   & .initial-input-area::after,
   & .initial-input-area-container::before,
   & .initial-input-area-container::after,
-  & body:has(input-area-v2) .initial-input-area,
+  & body:has(input-area-v2 rich-textarea, input-area-v2 [contenteditable="true"]) .initial-input-area,
   & .tarot-spread-container::before {
     display: none !important;
     animation: none !important;
     filter: none !important;
+  }
+
+  & .initial-input-area,
+  & input-area-v2:not(:has(rich-textarea, [contenteditable="true"])) {
+    visibility: hidden !important;
+    opacity: 0 !important;
+    pointer-events: none !important;
+    border-color: transparent !important;
   }
 
   & .item-float, & .card-burst, & .collage-sticker,
@@ -343,13 +351,13 @@ html:not(.gl-raw-ui) {
   & .glass-menu.cdk-overlay-pane > gem-menu,
   & .mat-mdc-dialog-surface,
   & button.back-to-bottom-fab,
-  & .initial-input-area-container,
-  & input-area-v2 {
+  & input-area-v2:has(rich-textarea, [contenteditable="true"]) {
     box-shadow: none !important;
     border: 1px solid var(--gem-sys-color--outline-variant, rgba(128, 128, 128, 0.22)) !important;
   }
 
   & .initial-input-area-container {
+    box-shadow: none !important;
     background-image: none !important;
     filter: none !important;
     backdrop-filter: none !important;
@@ -357,7 +365,8 @@ html:not(.gl-raw-ui) {
   }
 
   /* 4. 180 Hz reactivity: layout-thrashing transitions, ripples, delays & shimmers */
-  & .chat-container, & .send-button-container, & .initial-input-area-container, & input-area-v2, & model-response-content,
+  & .chat-container, & .send-button-container, & .initial-input-area-container, & input-area-v2,
+  & .input-area-container, & .text-input-field, & .lm-input-redesign, & model-response-content,
   & .modular-zero-state-container, & .assistant-messages-primary-container, & .response-footer,
   & .lm-input-redesign.animate-height-collapse, & .text-input-field_textarea-inner,
   & .text-input-field_textarea-wrapper.fullscreen, & .text-input-field_textarea-wrapper.pre-fullscreen,
@@ -366,6 +375,7 @@ html:not(.gl-raw-ui) {
   & .mat-mdc-button-persistent-ripple::before, & .mdc-button__ripple::before,
   & .mdc-icon-button__ripple::before, & .mat-mdc-focus-indicator {
     transition: none !important;
+    animation: none !important;
   }
 
   & .cdk-overlay-backdrop,

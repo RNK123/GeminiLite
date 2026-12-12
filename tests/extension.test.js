@@ -137,7 +137,7 @@ test("rules.json: valid DNR rules, unique IDs, full domain coverage, connectivit
   ]) {
     assert(urlFilters.includes(required), `missing urlFilter ${required}`);
   }
-  assert(!urlFilters.some((u) => u.includes("gstatic.com/generate_204")));
+  assert(!urlFilters.some((u) => u.includes("generate_204")), "generate_204 connectivity probes must never be blocked");
 });
 
 // ============================================================================
@@ -201,12 +201,19 @@ test("clean.css: balanced braces, strictly gl-raw-ui scoped, Dark/Light tokens &
   assert(!css.includes("will-change: opacity"));
   assert(css.includes("button.back-to-bottom-fab"), "clean.css must scope back-to-bottom-fab border to button, not host wrapper");
   assert(!/&\s+\.back-to-bottom-fab\b/.test(css), "bare .back-to-bottom-fab draws a square border on the opaque host wrapper");
-  assert(css.includes(".initial-input-area-container"), "clean.css must flatten SSR .initial-input-area-container to match input-area-v2");
-  assert(css.includes("body:has(input-area-v2) .initial-input-area"), "clean.css must hide SSR .initial-input-area as soon as input-area-v2 mounts");
+  assert(css.includes(".initial-input-area-container"), "clean.css must flatten SSR .initial-input-area-container");
+  assert(
+    css.includes('body:has(input-area-v2 rich-textarea, input-area-v2 [contenteditable="true"]) .initial-input-area'),
+    "clean.css must collapse SSR .initial-input-area only once input-area-v2 has hydrated"
+  );
+  assert(
+    css.includes('input-area-v2:not(:has(rich-textarea, [contenteditable="true"]))'),
+    "clean.css must hide unhydrated empty input-area-v2 to prevent startup border glitch"
+  );
 });
 
 // ============================================================================
-// 3. perf.js comprehensive behavioral verification
+// 3. perf.js: zero MAIN-world native API tampering (anti-1211) & gl-raw-ui boot
 // ============================================================================
 function createPerfEnv(rawAtBoot = false) {
   const classSet = new Set();
@@ -217,310 +224,121 @@ function createPerfEnv(rawAtBoot = false) {
       contains: (c) => classSet.has(c),
     },
   };
-  const headLinks = [];
-  const head = {
-    querySelector: (sel) => headLinks.find((l) => sel.includes(l.href)) || null,
-    appendChild: (l) => headLinks.push(l),
-  };
-  const listeners = {};
-  const beaconPassed = [];
-  const fetchPassed = [];
-  const xhrPassed = [];
-  const imgPassed = [];
-  const matchMediaPassed = [];
-  const microtasks = [];
+  const origBeacon = () => true;
+  const origFetch = () => Promise.resolve({ status: 200 });
+  const origMatchMedia = (q) => ({ matches: false, media: q });
+  const origOpen = () => ({ mockWindow: true });
 
   class FakeXHR {
-    constructor() {
-      this.readyState = 0;
-      this.status = 0;
-      this.responseType = "";
-      this.events = [];
-    }
-    open(m, u) { xhrPassed.push({ m, u }); this.readyState = 1; }
+    open() {}
     send() {}
     setRequestHeader() {}
     getResponseHeader() { return null; }
     getAllResponseHeaders() { return ""; }
-    abort() { this.abortedOrig = true; }
-    dispatchEvent(e) { this.events.push(e.type); }
+    abort() {}
   }
+  const origXhrOpen = FakeXHR.prototype.open;
+  const origXhrSend = FakeXHR.prototype.send;
 
-  class FakeImg {
-    constructor() { this.events = []; }
-    dispatchEvent(e) { this.events.push(e.type); }
-  }
+  class FakeImg {}
+  const origImgSet = function (v) { this._src = v; };
   Object.defineProperty(FakeImg.prototype, "src", {
     configurable: true,
     enumerable: true,
     get() { return this._src || ""; },
-    set(v) { imgPassed.push(v); this._src = v; },
+    set: origImgSet,
   });
+
+  class FakePO { static get supportedEntryTypes() { return ["paint", "resource"]; } }
+  class FakeRO {}
+
+  const perfObj = {
+    bufferSizes: [],
+    cleared: 0,
+    setResourceTimingBufferSize(n) { this.bufferSizes.push(n); },
+    clearResourceTimings() { this.cleared++; },
+  };
 
   const sandbox = {
     location: { hostname: "gemini.google.com", href: "https://gemini.google.com/app" },
     localStorage: { getItem: (k) => (k === "gl_raw_ui" && rawAtBoot ? "1" : "0") },
-    document: {
-      documentElement: docEl,
-      head,
-      createElement: (tag) => ({ tagName: tag.toUpperCase() }),
-    },
-    navigator: {
-      sendBeacon: (u) => { beaconPassed.push(u); return true; },
-    },
-    fetch: (u) => { fetchPassed.push(u); return Promise.resolve({ status: 200, passthrough: true }); },
-    matchMedia: (q) => { matchMediaPassed.push(q); return { matches: false, media: q, passthrough: true }; },
-    addEventListener: (ev, fn) => { (listeners[ev] ||= []).push(fn); },
-    setTimeout,
-    clearTimeout,
-    queueMicrotask: (fn) => microtasks.push(fn),
-    URL,
-    Event: class Event { constructor(t) { this.type = t; } },
-    Response: class Response {
-      constructor(body, init) { this.body = body; this.status = init.status; this.statusText = init.statusText; this.headers = init.headers; }
-    },
-    Blob: class Blob { constructor(p, o) { this.parts = p; this.opts = o; } },
-    TextEncoder,
+    document: { documentElement: docEl },
+    navigator: { sendBeacon: origBeacon },
+    fetch: origFetch,
+    matchMedia: origMatchMedia,
+    open: origOpen,
     XMLHttpRequest: FakeXHR,
     HTMLImageElement: FakeImg,
-    PerformanceObserver: class PO { static get supportedEntryTypes() { return ["paint"]; } },
-    ReportingObserver: class RO {},
-    performance: {
-      bufferSizes: [],
-      cleared: 0,
-      setResourceTimingBufferSize(n) { this.bufferSizes.push(n); },
-      clearResourceTimings() { this.cleared++; },
-    },
+    PerformanceObserver: FakePO,
+    ReportingObserver: FakeRO,
+    performance: perfObj,
     Symbol,
     Object,
-    Set,
-    WeakMap,
-    Promise,
-    ArrayBuffer,
   };
   sandbox.window = sandbox;
   sandbox.globalThis = sandbox;
   vm.createContext(sandbox);
   vm.runInContext(readExt("perf.js"), sandbox);
 
-  const flushMicrotasks = () => {
-    while (microtasks.length > 0) microtasks.shift()();
-  };
-
   return {
     sandbox,
     docEl,
-    headLinks,
-    listeners,
-    beaconPassed,
-    fetchPassed,
-    xhrPassed,
-    imgPassed,
-    matchMediaPassed,
-    flushMicrotasks,
+    originals: {
+      origBeacon,
+      origFetch,
+      origMatchMedia,
+      origOpen,
+      origXhrOpen,
+      origXhrSend,
+      origImgSet,
+      FakePO,
+      FakeRO,
+    },
   };
 }
 
-test("perf.js: URL classification (allow vs 204 vs Clearcut 200 sleep)", () => {
+test("perf.js: preserves all MAIN-world native APIs untouched for WAA/BotGuard (anti-1211)", () => {
   const env = createPerfEnv(false);
-  assert.deepStrictEqual(env.sandbox.performance.bufferSizes, [0]);
-  assert.strictEqual(env.sandbox.performance.cleared, 1);
+  const { sandbox, docEl, originals } = env;
 
-  const allowed = [
-    "https://gemini.google.com/_/BardChatUi/data/batchexecute?rpcids=abc",
-    "https://gemini.google.com/u/0/_/BardChatUi/data/assistant.lamda.BardFrontendService/StreamGenerate",
-    "/_/BardChatUi/data/batchexecute?rpcids=xyz",
-    "/u/2/_/BardChatUi/data/batchexecute",
-    "https://gemini.gstatic.com/_/boq-bard-web/_/js/k=boq",
-    "https://www.gstatic.com/_/mss/boq-bard-web/_/js/k=island.js",
-    "https://www.gstatic.com/generate_204",
-    "https://fonts.gstatic.com/s/googlesans/v58/font.woff2",
-    "https://fonts.googleapis.com/css2?family=Google+Sans",
-    "https://lh3.googleusercontent.com/a/ACg8ocK123=s64-c",
-    "https://accounts.google.com/ListAccounts",
-    "https://gemini.google.com/app?ref=play.google.com/log",
-    "data:image/png;base64,AAAA",
-    "blob:https://gemini.google.com/1234",
-  ];
-  for (const u of allowed) {
-    env.beaconPassed.length = 0;
-    env.sandbox.navigator.sendBeacon(u);
-    assert.strictEqual(env.beaconPassed.length, 1, `should ALLOW: ${u}`);
-  }
+  assert(!docEl.classList.contains("gl-raw-ui"));
+  assert.strictEqual(sandbox.fetch, originals.origFetch, "window.fetch must stay native");
+  assert.strictEqual(sandbox.navigator.sendBeacon, originals.origBeacon, "navigator.sendBeacon must stay native");
+  assert.strictEqual(sandbox.XMLHttpRequest.prototype.open, originals.origXhrOpen, "XHR.open must stay native");
+  assert.strictEqual(sandbox.XMLHttpRequest.prototype.send, originals.origXhrSend, "XHR.send must stay native");
+  assert.strictEqual(
+    Object.getOwnPropertyDescriptor(sandbox.HTMLImageElement.prototype, "src").set,
+    originals.origImgSet,
+    "HTMLImageElement.prototype.src must stay native"
+  );
+  assert.strictEqual(sandbox.PerformanceObserver, originals.FakePO, "PerformanceObserver must stay native");
+  assert.strictEqual(sandbox.ReportingObserver, originals.FakeRO, "ReportingObserver must stay native");
+  assert.strictEqual(sandbox.performance.bufferSizes.length, 0, "ResourceTiming buffer must not be wiped");
+  assert.strictEqual(sandbox.performance.cleared, 0, "ResourceTimings must not be cleared");
+  assert.strictEqual(sandbox.matchMedia, originals.origMatchMedia, "window.matchMedia must stay native");
+  assert.strictEqual(sandbox.open, originals.origOpen, "window.open must stay native");
 
-  const clearcut = [
-    "https://play.google.com/log?format=json&hasfast=true",
-    "https://play.googleapis.com/log?format=json",
-    "https://www.google.com/log?format=json",
-    "https://google.com/log",
-    "//PLAY.GOOGLE.COM/LOG?x=1",
-  ];
-  for (const u of clearcut) {
-    env.fetchPassed.length = 0;
-    let res;
-    env.sandbox.fetch(u).then((r) => { res = r; });
-    assert.strictEqual(env.fetchPassed.length, 0, `should BLOCK clearcut: ${u}`);
-    // Verify via sync XHR for deterministic inspection
-    const xhr = new env.sandbox.XMLHttpRequest();
-    xhr.open("POST", u, false);
-    xhr.send();
-    assert.strictEqual(xhr.status, 200, `clearcut status 200 for ${u}`);
-    assert.strictEqual(xhr.responseText, ")]}'\n[\"86400000\"]");
-    assert.strictEqual(xhr.getResponseHeader("Content-Type"), "application/json; charset=utf-8");
-  }
-
-  const blocked204 = [
-    "https://firebaselogging-pa.googleapis.com/v1/firelog/legacy/batchlog",
-    "https://clienttracing-pa.clients6.google.com/v1/traces",
-    "https://clienttracing-pa.googleapis.com/v1/traces",
-    "https://scone-pa.clients6.google.com/v1/trigger",
-    "https://feedback-pa.clients6.google.com/v1/send",
-    "https://gemini.google.com/_/BardChatUi/jserror?script=foo",
-    "https://gemini.google.com/u/1/_/BardChatUi/cspreport",
-    "/_/BardChatUi/jserror?foo=1",
-    "/u/0/_/BardChatUi/cspreport",
-    "/gen_204?atyp=csi",
-    "/generate_204",
-    "https://www.google-analytics.com/g/collect",
-    "https://sub.doubleclick.net/pixel",
-    "https://www.gstatic.com/feedback/api.js",
-    "https://gemini.gstatic.com/uservoice/x.js",
-    "https://fonts.gstatic.com/uservoice/x.js",
-    "https://ogs.google.com/widget/app",
-    "https://ogs.google.com/u/0/widget/app?origin=https://gemini.google.com",
-    "https://support.google.com/inapp/help",
-    "https://support.google.com/inproduct_help/x",
-  ];
-  for (const u of blocked204) {
-    const xhr = new env.sandbox.XMLHttpRequest();
-    xhr.open("GET", u, false);
-    xhr.send();
-    assert.strictEqual(xhr.status, 204, `should BLOCK 204: ${u}`);
-    assert.strictEqual(xhr.responseText, "");
-  }
-});
-
-test("perf.js: XHR typed responses, abort(), reuse blocked->allowed & Image pixel short-circuit", () => {
-  const env = createPerfEnv(false);
-  assert.deepStrictEqual(env.sandbox.performance.bufferSizes, [0]);
-  assert.strictEqual(env.sandbox.performance.cleared, 1);
-
-  // ArrayBuffer response for Clearcut
-  const x1 = new env.sandbox.XMLHttpRequest();
-  x1.responseType = "arraybuffer";
-  x1.open("POST", "https://play.google.com/log?format=json", true);
-  x1.send();
-  env.flushMicrotasks();
-  assert.strictEqual(x1.status, 200);
-  assert(x1.response instanceof ArrayBuffer && x1.response.byteLength === ")]}'\n[\"86400000\"]".length);
-  assert.deepStrictEqual(x1.events, ["readystatechange", "load", "loadend"]);
-
-  // Abort cancels queued microtask
-  const x2 = new env.sandbox.XMLHttpRequest();
-  x2.open("POST", "https://play.google.com/log", true);
-  x2.send();
-  x2.abort();
-  env.flushMicrotasks();
-  assert.deepStrictEqual(x2.events, []);
-
-  // Reuse XHR from blocked -> allowed clears shadowed properties
-  x1.open("GET", "https://gemini.google.com/_/BardChatUi/data/batchexecute", true);
-  assert.strictEqual(env.xhrPassed.length, 1);
-
-  // Image telemetry pixel short-circuit vs real image
-  const img = new env.sandbox.HTMLImageElement();
-  img.src = "/gen_204?csi=1";
-  env.flushMicrotasks();
-  assert.strictEqual(env.imgPassed.length, 0);
-  assert.deepStrictEqual(img.events, ["load"]);
-  img.src = "https://lh3.googleusercontent.com/a/avatar";
-  assert.strictEqual(env.imgPassed.length, 1);
-});
-
-test("perf.js: matchMedia, primes-tracing, PerformanceObserver & no preconnect/pointerdown hacks", () => {
-  const env = createPerfEnv(false);
-  assert.deepStrictEqual(env.sandbox.performance.bufferSizes, [0]);
-  assert.strictEqual(env.sandbox.performance.cleared, 1);
-
-  // No speculative preconnect links or pointerdown early-click hijacking
-  assert.strictEqual(env.headLinks.length, 0);
-  assert.strictEqual((env.listeners.pointerdown || []).length, 0);
-
-  // PerformanceObserver neutralized
-  assert.deepStrictEqual(Array.from(env.sandbox.PerformanceObserver.supportedEntryTypes), []);
-
-  // primes-tracing hidden in clean UI, restored live in raw UI
   const sym = Symbol.for("primes-tracing");
-  const fakeBridge = { trace: () => {} };
-  env.sandbox[sym] = fakeBridge;
-  assert.strictEqual(env.sandbox[sym], undefined);
-  env.docEl.classList.add("gl-raw-ui");
-  assert.strictEqual(env.sandbox[sym], fakeBridge);
-  env.docEl.classList.remove("gl-raw-ui");
-  assert.strictEqual(env.sandbox[sym], undefined);
-
-  // matchMedia fast-path vs bare query passthrough
-  assert.strictEqual(env.sandbox.matchMedia("(prefers-reduced-motion: reduce)").matches, true);
-  assert.strictEqual(env.sandbox.matchMedia("(prefers-reduced-motion: no-preference)").matches, false);
-  const bare = env.sandbox.matchMedia("(prefers-reduced-motion)");
-  assert.strictEqual(bare.passthrough, true, "bare (prefers-reduced-motion) must pass through");
+  const bridge = { ok: 1 };
+  sandbox[sym] = bridge;
+  assert.strictEqual(sandbox[sym], bridge, "primes-tracing symbol must not be hijacked");
 });
 
-test("perf.js: raw UI boot, fetch Request/URL inputs, XHR json/blob, ReportingObserver & host guard", () => {
-  // Raw UI at boot: matchMedia reduction disabled & primes-tracing exposed
+test("perf.js: syncs gl-raw-ui at boot on gemini.google.com and is a no-op elsewhere", () => {
   const rawEnv = createPerfEnv(true);
-  assert(rawEnv.docEl.classList.contains("gl-raw-ui"));
-  assert.strictEqual(rawEnv.sandbox.performance.bufferSizes.length, 0);
-  assert.strictEqual(rawEnv.sandbox.performance.cleared, 0);
-  assert.strictEqual(rawEnv.sandbox.matchMedia("(prefers-reduced-motion: reduce)").passthrough, true);
-  const sym = Symbol.for("primes-tracing");
-  const bridge = { id: 1 };
-  rawEnv.sandbox[sym] = bridge;
-  assert.strictEqual(rawEnv.sandbox[sym], bridge);
+  assert(rawEnv.docEl.classList.contains("gl-raw-ui"), "gl-raw-ui must be synced at document_start");
 
-  // fetch with Request-like object, URL instance, and malformed URL
-  const env = createPerfEnv(false);
-  assert.deepStrictEqual(env.sandbox.performance.bufferSizes, [0]);
-  assert.strictEqual(env.sandbox.performance.cleared, 1);
-  let clearcutRes = null;
-  let blocked204Res = null;
-  env.sandbox.fetch({ url: "https://play.google.com/log?format=json" }).then((r) => { clearcutRes = r; });
-  env.sandbox.fetch(new URL("https://firebaselogging-pa.googleapis.com/v1/firelog")).then((r) => { blocked204Res = r; });
-  assert.strictEqual(env.fetchPassed.length, 0);
-
-  // XHR json and blob response types for blocked Clearcut vs 204
-  const xJson = new env.sandbox.XMLHttpRequest();
-  xJson.responseType = "json";
-  xJson.open("POST", "https://play.google.com/log?format=json", false);
-  xJson.send();
-  assert.strictEqual(xJson.status, 200);
-  assert.strictEqual(xJson.response, null, "Clearcut XSSI prefix is not raw JSON, returns null safely");
-
-  const xBlob = new env.sandbox.XMLHttpRequest();
-  xBlob.responseType = "blob";
-  xBlob.open("GET", "https://clienttracing-pa.googleapis.com/v1/traces", false);
-  xBlob.send();
-  assert.strictEqual(xBlob.status, 204);
-  assert.deepStrictEqual(Array.from(xBlob.response.parts), []);
-
-  // ReportingObserver neutralized safely
-  const ro = new env.sandbox.ReportingObserver(() => {});
-  assert.strictEqual(ro.observe(), undefined);
-  assert.strictEqual(ro.disconnect(), undefined);
-  assert.deepStrictEqual(Array.from(ro.takeRecords()), []);
-
-  // Non-gemini hostname early return leaves globals untouched
-  const otherBeacon = [];
+  let added = false;
   const otherSandbox = {
     location: { hostname: "example.com", href: "https://example.com/" },
-    navigator: { sendBeacon: (u) => { otherBeacon.push(u); return true; } },
+    localStorage: { getItem: () => "1" },
+    document: { documentElement: { classList: { add: () => { added = true; } } } },
   };
   otherSandbox.window = otherSandbox;
   otherSandbox.globalThis = otherSandbox;
   vm.createContext(otherSandbox);
   vm.runInContext(readExt("perf.js"), otherSandbox);
-  otherSandbox.navigator.sendBeacon("https://play.google.com/log");
-  assert.strictEqual(otherBeacon.length, 1, "perf.js must be a complete no-op off gemini.google.com");
+  assert.strictEqual(added, false, "perf.js must be a complete no-op off gemini.google.com");
 });
 
 // ============================================================================
@@ -1234,47 +1052,30 @@ test("links.js: routes external links & postMessage while preserving internal/au
 });
 
 // ============================================================================
-// 14. perf.js: window.open external routing
+// 14. perf.js: leaves window.open untouched (external popups handled by background.js)
 // ============================================================================
-test("perf.js: window.open routes active external calls via postMessage", () => {
-  const posted = [];
+test("perf.js: leaves window.open native so background.js handles popups without MAIN-world tampering", () => {
   const origCalls = [];
+  const origOpen = function (url, target) {
+    origCalls.push({ url, target });
+    return { mockWindow: true };
+  };
   const win = {
     location: { hostname: "gemini.google.com", origin: "https://gemini.google.com", href: "https://gemini.google.com/app" },
-    navigator: { userActivation: { isActive: true } },
-    postMessage: (msg, origin) => posted.push({ msg, origin }),
-    open: function (url, target) {
-      origCalls.push({ url, target });
-      return { mockWindow: true };
-    }
+    open: origOpen
   };
   win.window = win;
 
   vm.runInNewContext(readExt("perf.js"), {
     window: win,
     location: win.location,
-    navigator: win.navigator,
-    URL,
     localStorage: { getItem: () => null },
     document: { documentElement: { classList: { add: () => {}, contains: () => false } } }
   });
 
-  // External with active userActivation -> postMessage + null
-  const r1 = win.open("https://example.org/docs", "_blank");
-  assert.strictEqual(r1, null);
-  assert.strictEqual(posted.length, 1);
-  assert.strictEqual(posted[0].origin, "https://gemini.google.com");
-  assert.strictEqual(posted[0].msg.__glOpenExternal, 1);
-  assert.strictEqual(posted[0].msg.url, "https://example.org/docs");
-  assert.strictEqual(origCalls.length, 0);
-
-  // Internal, blank, and inactive userActivation -> fall through to origWindowOpen
-  assert.deepStrictEqual(win.open("https://accounts.google.com/o/oauth2", "_blank"), { mockWindow: true });
-  assert.deepStrictEqual(win.open("", "_blank"), { mockWindow: true });
-  win.navigator.userActivation.isActive = false;
-  assert.deepStrictEqual(win.open("https://example.org/blocked", "_blank"), { mockWindow: true });
-  assert.strictEqual(origCalls.length, 3);
-  assert.strictEqual(posted.length, 1);
+  assert.strictEqual(win.open, origOpen, "window.open must stay native");
+  assert.deepStrictEqual(win.open("https://example.org/docs", "_blank"), { mockWindow: true });
+  assert.strictEqual(origCalls.length, 1);
 });
 
 // ============================================================================
@@ -1393,9 +1194,9 @@ test("background.js: routes messages & Gemini child tabs to native host with ded
 });
 
 // ============================================================================
-// 17. Regression checks: leaf mat-list-item, ZONE_SKIP fast-path, uppercase Clearcut
+// 17. Regression checks: leaf mat-list-item & streaming ZONE_SKIP fast-path
 // ============================================================================
-test("regressions: leaf mat-list-item, streaming ZONE_SKIP fast-path & uppercase Clearcut", () => {
+test("regressions: leaf mat-list-item & streaming ZONE_SKIP fast-path", () => {
   const html = el("html");
   const body = el("body");
   html.appendChild(body);
@@ -1426,16 +1227,6 @@ test("regressions: leaf mat-list-item, streaming ZONE_SKIP fast-path & uppercase
   }
   env.observers[0].cb(records);
   assert.strictEqual(addedNodesReads, 0, "ZONE_SKIP streaming mutations must not read m.addedNodes");
-
-  // Uppercase Clearcut URL must still return synthetic 200 sleep response; gstatic probe stays allowed
-  const perfEnv = createPerfEnv(false);
-  const xhr = new perfEnv.sandbox.XMLHttpRequest();
-  xhr.open("POST", "HTTPS://PLAY.GOOGLE.COM/LOG?format=json", false);
-  xhr.send();
-  assert.strictEqual(xhr.status, 200, "Uppercase Clearcut URL must get 200 sleep response");
-  assert(xhr.responseText.includes("86400000"), "Uppercase Clearcut URL must receive 24h sleep payload");
-  perfEnv.sandbox.fetch("https://www.gstatic.com/generate_204");
-  assert(perfEnv.fetchPassed.includes("https://www.gstatic.com/generate_204"), "gstatic generate_204 probe must pass through");
 });
 
 console.log(`All ${passed} extension tests passed.`);
