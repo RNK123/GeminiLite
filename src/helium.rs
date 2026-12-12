@@ -111,6 +111,7 @@ pub fn launch(
         }
     }
     let wayland_active = is_wayland_session();
+    let has_vulkan_icd = has_hardware_vulkan_icd();
     let effective_portal_theme = if isolated && wayland_active {
         portal_theme.unwrap_or_else(dbus::query_portal_theme_oneshot)
     } else {
@@ -128,7 +129,7 @@ pub fn launch(
             profile_dir,
             wayland_active,
             effective_portal_theme,
-            has_hardware_vulkan_icd(),
+            has_vulkan_icd,
         );
         let ld_path = build_ld_library_path(env::var("LD_LIBRARY_PATH").ok().as_deref());
 
@@ -155,7 +156,7 @@ pub fn launch(
             profile_dir,
             wayland_active,
             effective_portal_theme,
-            has_hardware_vulkan_icd(),
+            has_vulkan_icd,
         )
     } else {
         vec![format!("--app={GEMINI_URL}")]
@@ -338,7 +339,10 @@ impl FlagMerger {
     }
 
     fn remove_features(list: &mut Vec<String>, to_remove: &[&str]) {
-        list.retain(|f| !to_remove.iter().any(|r| r == f));
+        list.retain(|f| {
+            let base = feature_base(f);
+            !to_remove.iter().any(|r| feature_base(r) == base)
+        });
     }
 
     fn has_prefix(&self, prefix: &str) -> bool {
@@ -565,7 +569,7 @@ mod tests {
             "--load-extension=/some/other/ext".to_string(),
             "--disable-extensions".to_string(),
             "--ozone-platform-hint=auto".to_string(),
-            "--enable-features=Vulkan,CustomFeat".to_string(),
+            "--enable-features=Vulkan:param/1,CustomFeat".to_string(),
             "--disable-features=ExistingDisabled,Translate".to_string(),
             "--enable-gpu-rasterization".to_string(),
             "--enable-zero-copy".to_string(),
@@ -630,7 +634,7 @@ mod tests {
             .find(|a| a.starts_with("--enable-features="))
             .unwrap();
         assert!(enabled.contains("CustomFeat"));
-        assert!(!enabled.contains("Vulkan,"));
+        assert!(!enabled.contains("Vulkan"));
         for feat in ISOLATED_ENABLE_FEATURES {
             assert!(enabled.contains(feat), "missing enabled feature {feat}");
         }

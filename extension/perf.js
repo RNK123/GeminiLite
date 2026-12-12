@@ -67,22 +67,29 @@
   if (typeof window.matchMedia === "function") {
     const REDUCED_MOTION_RE = /^\s*\(\s*prefers-reduced-motion\s*:\s*(reduce|no-preference)\s*\)\s*$/i;
     const origMatchMedia = window.matchMedia.bind(window);
-    const noop = () => {};
-    const returnFalse = () => false;
+    class ReducedMotionMQL {
+      constructor(matches, media) {
+        this.matches = matches;
+        this.media = media;
+        this.onchange = null;
+      }
+      addEventListener() {}
+      removeEventListener() {}
+      addListener() {}
+      removeListener() {}
+      dispatchEvent() { return false; }
+    }
     window.matchMedia = function (query) {
       if (typeof query === "string" && query.length >= 24) {
-        const m = REDUCED_MOTION_RE.exec(query);
-        if (m && !isRawUiLive()) {
-          return {
-            matches: m[1].toLowerCase() === "reduce",
-            media: query,
-            onchange: null,
-            addEventListener: noop,
-            removeEventListener: noop,
-            addListener: noop,
-            removeListener: noop,
-            dispatchEvent: returnFalse
-          };
+        if (query === "(prefers-reduced-motion: reduce)") {
+          if (!isRawUiLive()) return new ReducedMotionMQL(true, query);
+        } else if (query === "(prefers-reduced-motion: no-preference)") {
+          if (!isRawUiLive()) return new ReducedMotionMQL(false, query);
+        } else if (query.indexOf("motion") !== -1 || query.indexOf("MOTION") !== -1) {
+          const m = REDUCED_MOTION_RE.exec(query);
+          if (m && !isRawUiLive()) {
+            return new ReducedMotionMQL(m[1].charCodeAt(0) === 114 || m[1].charCodeAt(0) === 82, query);
+          }
         }
       }
       return origMatchMedia(query);
@@ -90,6 +97,8 @@
   }
 
   const CLEARCUT_SLEEP_BODY = ")]}'\n[\"86400000\"]";
+  const CLEARCUT_RESP_INIT = { status: 200, statusText: "OK", headers: { "Content-Type": "application/json; charset=utf-8" } };
+  const NO_CONTENT_RESP_INIT = { status: 204, statusText: "No Content" };
   let clearcutSleepBytes = null;
   const getClearcutArrayBuffer = () => {
     if (!clearcutSleepBytes && typeof TextEncoder === "function") {
@@ -98,33 +107,46 @@
     return clearcutSleepBytes ? clearcutSleepBytes.slice().buffer : new ArrayBuffer(0);
   };
 
-  const ABS_BLOCK_RE =
-    /^(?:https?:)?\/\/(?:play\.google(?:apis)?\.com\/log(?:[/?#]|$)|firebaselogging(?:-pa)?\.googleapis\.com(?:[/?#]|$)|clientmetrics-pa\.googleapis\.com(?:[/?#]|$)|clienttracing-pa\.(?:clients6\.google|googleapis)\.com(?:[/?#]|$)|scone-pa\.clients6\.google\.com(?:[/?#]|$)|feedback-pa\.clients6\.google\.com(?:[/?#]|$)|feedback\.googleusercontent\.com(?:[/?#]|$)|csp\.withgoogle\.com(?:[/?#]|$)|(?:www\.)?google\.com\/(?:log(?:[/?#]|$)|gen_204(?:[/?#]|$)|generate_204(?:[/?#]|$)|pagead\/|ccm\/collect|tools\/feedback\/)|(?:www\.)?google\.fr\/pagead\/|(?:[a-z0-9-]+\.)*(?:(?:google-analytics|googletagmanager|googletagservices|googlesyndication|googleadservices)\.com|doubleclick\.net)(?:[/?#]|$)|analytics\.google\.com(?:[/?#]|$)|adservice\.google\.com(?:[/?#]|$)|clients1\.google\.com\/generate_204(?:[/?#]|$)|gemini\.google\.com\/(?:gen_204|generate_204|(?:u\/\d+\/)?_\/BardChatUi\/(?:cspreport|jserror))(?:[/?#]|$)|ogads-pa\.clients6\.google\.com(?:[/?#]|$)|www\.gstatic\.com\/feedback\/|(?:[a-z0-9-]+\.)*gstatic\.com\/uservoice\/|support\.google\.com\/(?:inproduct_help|inapp)\/|ogs\.google\.com\/(?:u\/\d+\/)?widget\/app(?:[/?#]|$))/i;
+  // Tri-state URL classification: 0 = allow, 1 = block (204), 2 = Clearcut sleep (200)
+  // Keep wildcard-subdomain rules separate so V8 Irregexp compiles ABS_EXACT_RE without backtracking prefixes.
+  const ABS_EXACT_RE =
+    /^(?:https?:)?\/\/(?:play\.google(?:apis)?\.com\/log(?:[/?#]|$)|(?:www\.)?google\.com\/(?:(?:log|gen_204|generate_204)(?:[/?#]|$)|pagead\/|ccm\/collect|tools\/feedback\/)|(?:www\.)?google\.fr\/pagead\/|gemini\.google\.com\/(?:gen_204|generate_204|(?:u\/\d+\/)?_\/BardChatUi\/(?:cspreport|jserror))(?:[/?#]|$)|firebaselogging(?:-pa)?\.googleapis\.com(?:[/?#]|$)|clientmetrics-pa\.googleapis\.com(?:[/?#]|$)|clienttracing-pa\.(?:clients6\.google|googleapis)\.com(?:[/?#]|$)|clients1\.google\.com\/generate_204(?:[/?#]|$)|scone-pa\.clients6\.google\.com(?:[/?#]|$)|feedback(?:-pa\.clients6\.google\.com|\.googleusercontent\.com)(?:[/?#]|$)|www\.gstatic\.com\/(?:feedback|uservoice)\/|support\.google\.com\/(?:inapp|inproduct_help)\/|ogs\.google\.com\/(?:u\/\d+\/)?widget\/app(?:[/?#]|$)|csp\.withgoogle\.com(?:[/?#]|$)|analytics\.google\.com(?:[/?#]|$)|adservice\.google\.com(?:[/?#]|$)|ogads-pa\.clients6\.google\.com(?:[/?#]|$))/i;
+  const ABS_SUBDOMAIN_RE =
+    /^(?:https?:)?\/\/(?:[^/?#]+\.)?(?:(?:google-analytics|googletagmanager|googletagservices|googlesyndication|googleadservices)\.com(?:[/?#]|$)|doubleclick\.net(?:[/?#]|$)|gstatic\.com\/uservoice\/)/i;
   const REL_BLOCK_RE = /^\/(?:gen_204|generate_204|(?:u\/\d+\/)?_\/BardChatUi\/(?:cspreport|jserror))(?:[/?#]|$)/i;
-  const CLEARCUT_LOG_RE = /^(?:https?:)?\/\/(?:play\.google(?:apis)?|(?:www\.)?google)\.com\/log(?:[/?#]|$)/i;
+  const CLEARCUT_LOG_RE = /^(?:https?:)?\/\/(?:play\.google(?:apis)?\.com|(?:www\.)?google\.com)\/log(?:[/?#]|$)/i;
 
   const toUrlString = (v) => (typeof v === "string" ? v : v ? String(v) : "");
-  const isBlockedUrl = (url) => {
-    if (typeof url !== "string" || url.length < 8) return false;
+
+  const isClearcutBlocked = (url) => {
+    const h = url.charCodeAt(0) === 47 ? 2 : url.charCodeAt(4) === 58 ? 7 : 8;
+    const ch = url.charCodeAt(h) | 32;
+    return (ch === 112 || ch === 119 || ch === 103) && CLEARCUT_LOG_RE.test(url);
+  };
+
+  const classifyUrl = (url) => {
+    if (typeof url !== "string" || url.length < 8) return 0;
     const c0 = url.charCodeAt(0);
+    if (c0 === 104 || c0 === 72) {
+      if (url.startsWith("https://gemini.google.com/_/BardChatUi/data/")) return 0;
+      if (ABS_EXACT_RE.test(url)) return isClearcutBlocked(url) ? 2 : 1;
+      return ABS_SUBDOMAIN_RE.test(url) ? 1 : 0;
+    }
     if (c0 === 47) {
       if (url.charCodeAt(1) !== 47) {
-        if (url.startsWith("/_/BardChatUi/data/")) return false;
-        return REL_BLOCK_RE.test(url);
+        if (url.startsWith("/_/BardChatUi/data/")) return 0;
+        return REL_BLOCK_RE.test(url) ? 1 : 0;
       }
-      return ABS_BLOCK_RE.test(url);
+      if (ABS_EXACT_RE.test(url)) return isClearcutBlocked(url) ? 2 : 1;
+      return ABS_SUBDOMAIN_RE.test(url) ? 1 : 0;
     }
-    // Fast-bail on non-http(s) schemes (data:, blob:, etc.) and hot Gemini streaming RPCs.
-    if (c0 !== 104 && c0 !== 72) return false;
-    if (url.startsWith("https://gemini.google.com/_/BardChatUi/data/")) return false;
-    return ABS_BLOCK_RE.test(url);
+    return 0;
   };
-  const isClearcutLogUrl = (url) => CLEARCUT_LOG_RE.test(url);
 
   if (typeof navigator.sendBeacon === "function") {
     const origBeacon = navigator.sendBeacon;
     navigator.sendBeacon = function (url, data) {
-      if (isBlockedUrl(toUrlString(url))) return true;
+      if (classifyUrl(typeof url === "string" ? url : url ? String(url) : "") !== 0) return true;
       return data === undefined ? origBeacon.call(this, url) : origBeacon.call(this, url, data);
     };
   }
@@ -133,11 +155,12 @@
     const origFetch = window.fetch;
     window.fetch = function (input, init) {
       const url = typeof input === "string" ? input : !input ? "" : typeof input.url === "string" ? input.url : typeof input.href === "string" ? input.href : toUrlString(input);
-      if (isBlockedUrl(url)) {
+      const cls = classifyUrl(url);
+      if (cls !== 0) {
         return Promise.resolve(
-          isClearcutLogUrl(url)
-            ? new Response(CLEARCUT_SLEEP_BODY, { status: 200, statusText: "OK", headers: { "Content-Type": "application/json; charset=utf-8" } })
-            : new Response(null, { status: 204, statusText: "No Content" })
+          cls === 2
+            ? new Response(CLEARCUT_SLEEP_BODY, CLEARCUT_RESP_INIT)
+            : new Response(null, NO_CONTENT_RESP_INIT)
         );
       }
       return init === undefined ? origFetch.call(this, input) : origFetch.call(this, input, init);
@@ -166,7 +189,8 @@
       const prev = blockedXhrs.get(this);
       if (prev) prev.aborted = true;
       const u = toUrlString(url);
-      if (isBlockedUrl(u)) {
+      const cls = classifyUrl(u);
+      if (cls !== 0) {
         if (prev) clearShadowedXhr(this);
         else if (typeof origAbort === "function" && this.readyState !== 0 && this.readyState !== 4) {
           try { origAbort.call(this); } catch (_) {}
@@ -175,7 +199,7 @@
           aborted: false,
           done: false,
           sync: arguments.length >= 3 && async === false,
-          clearcut: isClearcutLogUrl(u),
+          clearcut: cls === 2,
           url: resolveXhrUrl(u)
         });
         try { Object.defineProperty(this, "readyState", XHR_OPEN_PROP); } catch (_) {}
@@ -265,7 +289,7 @@
         enumerable: desc.enumerable,
         get: desc.get,
         set: function (val) {
-          if (isBlockedUrl(toUrlString(val))) {
+          if (classifyUrl(toUrlString(val)) !== 0) {
             const img = this;
             queueMicrotask(() => {
               try {

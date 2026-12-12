@@ -6,6 +6,7 @@ mod native_host;
 mod prefs;
 
 use std::env;
+use std::ffi::OsString;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -62,7 +63,9 @@ pub fn config_dir() -> PathBuf {
 }
 
 pub fn write_atomic(target: &Path, content: &[u8]) -> io::Result<()> {
-    let tmp = target.with_extension(format!("gl.{}.tmp", std::process::id()));
+    let mut tmp_os = OsString::from(target.as_os_str());
+    tmp_os.push(format!(".gl.{}.tmp", std::process::id()));
+    let tmp = PathBuf::from(tmp_os);
     fs::write(&tmp, content)?;
     if let Err(err) = fs::rename(&tmp, target) {
         let _ = fs::remove_file(&tmp);

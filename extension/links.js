@@ -28,13 +28,28 @@
   };
 
   const findAnchor = (e) => {
+    const t = e.target;
+    if (t && t.nodeType === 1) {
+      if (t.tagName === "A" && typeof t.getAttribute === "function") return t;
+      const useComposed =
+        !!t.shadowRoot ||
+        t.parentElement === undefined ||
+        (typeof t.getRootNode === "function" && t.getRootNode() !== document);
+      if (!useComposed) {
+        for (let cur = t.parentElement; cur && cur.nodeType === 1; cur = cur.parentElement) {
+          if (cur.tagName === "A" && typeof cur.getAttribute === "function") return cur;
+        }
+        return null;
+      }
+    }
     const path = typeof e.composedPath === "function" ? e.composedPath() : null;
     if (path) {
-      for (const n of path) {
+      for (let i = 0; i < path.length; i++) {
+        const n = path[i];
         if (n && n.nodeType === 1 && n.tagName === "A" && typeof n.getAttribute === "function") return n;
       }
     }
-    for (let cur = e.target; cur && cur.nodeType === 1; cur = cur.parentElement) {
+    for (let cur = t; cur && cur.nodeType === 1; cur = cur.parentElement) {
       if (cur.tagName === "A" && typeof cur.getAttribute === "function") return cur;
     }
     return null;

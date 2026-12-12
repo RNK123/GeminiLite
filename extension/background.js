@@ -32,7 +32,7 @@ function pruneMapByAge(map, maxAgeMs, nowMs) {
 function openExternal(url) {
   if (!isExternalHttpUrl(url)) return false;
   const nowMs = Date.now();
-  pruneMapByAge(recentUrls, DEDUP_WINDOW_MS, nowMs);
+  if (recentUrls.size > 0) pruneMapByAge(recentUrls, DEDUP_WINDOW_MS, nowMs);
   if (recentUrls.has(url)) return true;
   recentUrls.set(url, nowMs);
   try {
@@ -86,7 +86,7 @@ function scheduleChildTabPrune() {
   if (childTabPruneTimer !== null || typeof setTimeout !== "function") return;
   childTabPruneTimer = setTimeout(() => {
     childTabPruneTimer = null;
-    pruneMapByAge(geminiChildTabs, CHILD_TAB_TTL_MS, Date.now());
+    if (geminiChildTabs.size > 0) pruneMapByAge(geminiChildTabs, CHILD_TAB_TTL_MS, Date.now());
     syncChildTabListeners();
     if (geminiChildTabs.size > 0) scheduleChildTabPrune();
   }, CHILD_TAB_TTL_MS + 50);
@@ -109,9 +109,14 @@ function onChildTabRemoved(tabId) {
 chrome.tabs.onCreated.addListener((tab) => {
   if (!tab || tab.id == null || tab.openerTabId == null) return;
   const nowMs = Date.now();
-  pruneMapByAge(geminiChildTabs, CHILD_TAB_TTL_MS, nowMs);
-  syncChildTabListeners();
+  if (geminiChildTabs.size > 0) {
+    pruneMapByAge(geminiChildTabs, CHILD_TAB_TTL_MS, nowMs);
+    syncChildTabListeners();
+  }
+  let handled = false;
   const handleOpener = (opener) => {
+    if (handled) return;
+    handled = true;
     if (!opener || !isGeminiPageUrl(opener.url)) return;
     const candidate = tab.pendingUrl || tab.url || "";
     if (!candidate || candidate === "about:blank") {

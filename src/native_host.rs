@@ -132,6 +132,11 @@ fn write_frame<W: Write>(writer: &mut W, json: &str) -> io::Result<()> {
 
 use crate::prefs::{parse_value, skip_ws};
 
+fn parse_hex_u16(bytes: &[u8], start: usize) -> Option<u16> {
+    let hex = std::str::from_utf8(bytes.get(start..start + 4)?).ok()?;
+    u16::from_str_radix(hex, 16).ok()
+}
+
 fn parse_json_string(bytes: &[u8], start: usize) -> Option<(String, usize)> {
     if bytes.get(start) != Some(&b'"') {
         return None;
@@ -156,11 +161,23 @@ fn parse_json_string(bytes: &[u8], start: usize) -> Option<(String, usize)> {
                 b'r' => out.push('\r'),
                 b't' => out.push('\t'),
                 b'u' => {
-                    let hex = std::str::from_utf8(bytes.get(i + 1..i + 5)?).ok()?;
-                    let code = u16::from_str_radix(hex, 16).ok()?;
-                    let ch = char::from_u32(u32::from(code))?;
-                    out.push(ch);
-                    i += 4;
+                    let code = parse_hex_u16(bytes, i + 1)?;
+                    if (0xD800..=0xDBFF).contains(&code) {
+                        if bytes.get(i + 5) != Some(&b'\\') || bytes.get(i + 6) != Some(&b'u') {
+                            return None;
+                        }
+                        let low = parse_hex_u16(bytes, i + 7)?;
+                        if !(0xDC00..=0xDFFF).contains(&low) {
+                            return None;
+                        }
+                        let combined = 0x10000
+                            + ((u32::from(code - 0xD800) << 10) | u32::from(low - 0xDC00));
+                        out.push(char::from_u32(combined)?);
+                        i += 10;
+                    } else {
+                        out.push(char::from_u32(u32::from(code))?);
+                        i += 4;
+                    }
                 }
                 _ => return None,
             }
@@ -332,6 +349,10 @@ mod tests {
         assert_eq!(
             extract_url_field(br#"{"meta":{"n":1},"url":"https://a.test/\u0078"}"#).as_deref(),
             Some("https://a.test/x")
+        );
+        assert_eq!(
+            extract_url_field(br#"{"url":"https://a.test/\uD83D\uDE80"}"#).as_deref(),
+            Some("https://a.test/🚀")
         );
         assert_eq!(extract_url_field(br#"{"other":"x"}"#), None);
         assert_eq!(extract_url_field(br#"not json"#), None);

@@ -1392,4 +1392,50 @@ test("background.js: routes messages & Gemini child tabs to native host with ded
   assert.strictEqual(listeners.onRemoved.length, 0);
 });
 
+// ============================================================================
+// 17. Regression checks: leaf mat-list-item, ZONE_SKIP fast-path, uppercase Clearcut
+// ============================================================================
+test("regressions: leaf mat-list-item, streaming ZONE_SKIP fast-path & uppercase Clearcut", () => {
+  const html = el("html");
+  const body = el("body");
+  html.appendChild(body);
+
+  const leafGems = el("mat-list-item", {}, [], "Gems");
+  const protectedWrap = el("mat-list-item", {}, [], el("button", { "data-test-id": "side-nav-sparkle-button" }, [], "Nouvelle discussion"));
+  const sidenav = el("bard-sidenav", {}, [], leafGems, protectedWrap);
+  const para = el("p", {}, [], "Stream");
+  const turn = el("div", {}, ["conversation-turn"], el("model-response", {}, [], para));
+  body.appendChild(el("chat-app", {}, [], sidenav, turn));
+
+  const env = createCleanEnv(html, { runIdleImmediately: false });
+  assert(isHidden(leafGems), "Leaf <mat-list-item>Gems</mat-list-item> must be hidden");
+  assert(!isHidden(protectedWrap), "Wrapped protected <mat-list-item> must stay visible");
+
+  // Streaming storm targeting <p> inside <model-response> must short-circuit before reading addedNodes
+  let addedNodesReads = 0;
+  const records = [];
+  for (let i = 0; i < 20; i++) {
+    records.push({
+      type: "childList",
+      target: para,
+      get addedNodes() {
+        addedNodesReads += 1;
+        return [el("span", {}, [], "tok")];
+      }
+    });
+  }
+  env.observers[0].cb(records);
+  assert.strictEqual(addedNodesReads, 0, "ZONE_SKIP streaming mutations must not read m.addedNodes");
+
+  // Uppercase Clearcut URL must still return synthetic 200 sleep response; gstatic probe stays allowed
+  const perfEnv = createPerfEnv(false);
+  const xhr = new perfEnv.sandbox.XMLHttpRequest();
+  xhr.open("POST", "HTTPS://PLAY.GOOGLE.COM/LOG?format=json", false);
+  xhr.send();
+  assert.strictEqual(xhr.status, 200, "Uppercase Clearcut URL must get 200 sleep response");
+  assert(xhr.responseText.includes("86400000"), "Uppercase Clearcut URL must receive 24h sleep payload");
+  perfEnv.sandbox.fetch("https://www.gstatic.com/generate_204");
+  assert(perfEnv.fetchPassed.includes("https://www.gstatic.com/generate_204"), "gstatic generate_204 probe must pass through");
+});
+
 console.log(`All ${passed} extension tests passed.`);

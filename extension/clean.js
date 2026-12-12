@@ -30,6 +30,7 @@
   const menuSigCache = new WeakMap();
   const observedTextRoots = new WeakSet();
   const descStack = [];
+  const navStack = [];
 
   const NAV_ROOT_TAGS = new Set(["BARD-SIDENAV", "SIDE-NAVIGATION-V2", "MAT-SIDENAV", "NAV"]);
   const HEADER_TAGS = new Set(["HEADER", "TOP-BAR-ACTIONS"]);
@@ -156,7 +157,10 @@
   const isNavRoot = (el) => NAV_ROOT_TAGS.has(el.tagName) || el.getAttribute("role") === "navigation";
   const isHeaderEl = (el) => HEADER_TAGS.has(el.tagName) || el.getAttribute("role") === "banner";
   const isNavItem = (el) =>
-    NAV_ITEM_TAGS.has(el.tagName) || el.getAttribute("role") === "button" || hasClass(el, "mat-mdc-list-item");
+    NAV_ITEM_TAGS.has(el.tagName) ||
+    el.getAttribute("role") === "button" ||
+    hasClass(el, "mat-mdc-list-item") ||
+    (el.tagName === "MAT-LIST-ITEM" && el.childElementCount === 0);
   const isNavRow = (el) =>
     NAV_ROW_TAGS.has(el.tagName) ||
     hasClass(el, "side-nav-entry-container") ||
@@ -181,7 +185,14 @@
     const tag = el.tagName;
     if (SKIP_SUBTREE_TAGS.has(tag)) return true;
     const cl = el.classList;
-    if (cl && cl.length > 0 && (cl.contains("conversation-container") || cl.contains("conversations-container") || cl.contains("katex"))) {
+    if (
+      cl &&
+      cl.length > 0 &&
+      (cl.contains("conversation-container") ||
+        cl.contains("conversations-container") ||
+        cl.contains("conversation-turn") ||
+        cl.contains("katex"))
+    ) {
       return true;
     }
     if (isChatScroller(el, tag, cl) || el.getAttribute("contenteditable") === "true") return true;
@@ -253,8 +264,23 @@
       for (let i = 0; i < n; i++) h = ((h << 5) - h + v.charCodeAt(i)) | 0;
       return h;
     }
-    for (const idx of [0, n >> 2, n >> 1, (n * 3) >> 2, n - 1]) h = ((h << 5) - h + v.charCodeAt(idx)) | 0;
-    return h;
+    h = ((h << 5) - h + v.charCodeAt(0)) | 0;
+    h = ((h << 5) - h + v.charCodeAt(n >> 2)) | 0;
+    h = ((h << 5) - h + v.charCodeAt(n >> 1)) | 0;
+    h = ((h << 5) - h + v.charCodeAt((n * 3) >> 2)) | 0;
+    return ((h << 5) - h + v.charCodeAt(n - 1)) | 0;
+  }
+
+  let sigH = 0, sigLen = 0, sigNodes = 0;
+  function walkTextSig(node) {
+    for (let c = node.firstChild; c; c = c.nextSibling) {
+      if (c.nodeType === 3) {
+        const v = c.nodeValue;
+        if (v.length > 0) { sigLen += v.length; sigH = hashText(sigH, v); }
+      } else if (c.nodeType === 1 && ++sigNodes <= 48) {
+        walkTextSig(c);
+      }
+    }
   }
 
   function fastTextSig(el) {
@@ -264,50 +290,74 @@
       const v = first.nodeValue;
       return v.length ? v.length + ":" + hashText(0, v) : "0:0";
     }
-    let h = 0, len = 0, nodes = 0;
-    (function walk(node) {
-      for (let c = node.firstChild; c; c = c.nextSibling) {
-        if (c.nodeType === 3) {
-          const v = c.nodeValue;
-          if (v.length > 0) { len += v.length; h = hashText(h, v); }
-        } else if (c.nodeType === 1 && ++nodes <= 48) {
-          walk(c);
+    sigH = 0; sigLen = 0; sigNodes = 0;
+    walkTextSig(el);
+    return sigLen + ":" + sigH;
+  }
+
+  let shortOut = "", shortNodes = 0, shortMax = 0;
+  function walkShortText(node) {
+    for (let c = node.firstChild; c; c = c.nextSibling) {
+      if (c.nodeType === 3) {
+        const v = c.nodeValue;
+        if (v) {
+          shortOut += v;
+          if (shortOut.length > shortMax) return false;
         }
+      } else if (c.nodeType === 1 && (++shortNodes > 64 || !walkShortText(c))) {
+        return false;
       }
-    })(el);
-    return len + ":" + h;
+    }
+    return true;
   }
 
   function getShortText(el, maxLen) {
-    let out = "", nodes = 0;
-    function walk(node) {
-      for (let c = node.firstChild; c; c = c.nextSibling) {
-        if (c.nodeType === 3) {
-          if (c.nodeValue) {
-            out += c.nodeValue;
-            if (out.length > maxLen) return false;
-          }
-        } else if (c.nodeType === 1 && (++nodes > 64 || !walk(c))) {
-          return false;
-        }
-      }
-      return true;
+    const first = el.firstChild;
+    if (!first) return "";
+    if (first.nodeType === 3 && !first.nextSibling) {
+      const v = first.nodeValue;
+      if (!v) return "";
+      return v.length > maxLen ? null : v.trim();
     }
-    return walk(el) ? out.trim() : null;
+    shortOut = ""; shortNodes = 0; shortMax = maxLen;
+    const ok = walkShortText(el);
+    const res = ok ? shortOut.trim() : null;
+    shortOut = "";
+    return res;
+  }
+
+  const WS_COLLAPSE_RE = /\s{2,}|[^\S ]/;
+  const normalizeLabel = (s) => {
+    const t = s.trim();
+    if (!t) return "";
+    return (WS_COLLAPSE_RE.test(t) ? t.replace(/\s+/g, " ") : t).toLowerCase();
+  };
+
+  let labelOut = "", labelRoot = null;
+  function walkCleanLabel(node) {
+    if (node.nodeType === 3) { labelOut += node.nodeValue; return; }
+    if (node.nodeType !== 1) return;
+    const tag = node.tagName;
+    if (tag === "MAT-ICON" || tag === "GEM-ICON" || tag === "SVG" || tag === "STYLE" || tag === "SCRIPT") return;
+    if (node !== labelRoot && isSubmenuBoundary(node)) return;
+    if (node.getAttribute("aria-hidden") === "true" || isIconClass(node.classList)) return;
+    for (let c = node.firstChild; c; c = c.nextSibling) walkCleanLabel(c);
   }
 
   function getCleanLabel(el) {
-    let out = "";
-    (function walk(node) {
-      if (node.nodeType === 3) { out += node.nodeValue; return; }
-      if (node.nodeType !== 1) return;
-      const tag = node.tagName;
-      if (tag === "MAT-ICON" || tag === "GEM-ICON" || tag === "SVG" || tag === "STYLE" || tag === "SCRIPT") return;
-      if (node !== el && isSubmenuBoundary(node)) return;
-      if (node.getAttribute("aria-hidden") === "true" || isIconClass(node.classList)) return;
-      for (let c = node.firstChild; c; c = c.nextSibling) walk(c);
-    })(el);
-    return out.replace(/\s+/g, " ").trim().toLowerCase();
+    const first = el.firstChild;
+    if (!first) return "";
+    if (first.nodeType === 3 && !first.nextSibling) {
+      const tag = el.tagName;
+      if (tag === "MAT-ICON" || tag === "GEM-ICON" || tag === "SVG" || tag === "STYLE" || tag === "SCRIPT") return "";
+      if (el.getAttribute("aria-hidden") === "true" || isIconClass(el.classList)) return "";
+      return normalizeLabel(first.nodeValue);
+    }
+    labelOut = ""; labelRoot = el;
+    walkCleanLabel(el);
+    const res = normalizeLabel(labelOut);
+    labelOut = ""; labelRoot = null;
+    return res;
   }
 
   function topLevelNodes(list) {
@@ -344,6 +394,7 @@
   const ICON_NONE = 0, ICON_HIDE = 1, ICON_PROTECT = 2;
 
   function inspectRowIcons(row) {
+    if (!row.firstElementChild) return ICON_NONE;
     let stateCode = ICON_NONE;
     walkDescendants(row, 64, (ic) => {
       const fi =
@@ -352,11 +403,17 @@
         ic.getAttribute("svgicon") ||
         ic.getAttribute("icon");
       if (ic.tagName !== "GEM-ICON" && ic.tagName !== "MAT-ICON" && !fi && !isIconClass(ic.classList)) return false;
-      for (const raw of [fi || ic.getAttribute("name"), getShortText(ic, 40)]) {
-        if (!raw) continue;
-        const norm = raw.trim().toLowerCase();
-        if (PROTECT_ICONS.has(norm)) { stateCode = ICON_PROTECT; return true; }
-        if (HIDE_ICONS.has(norm)) stateCode = ICON_HIDE;
+      const r1 = fi || ic.getAttribute("name");
+      if (r1) {
+        const n1 = r1.trim().toLowerCase();
+        if (PROTECT_ICONS.has(n1)) { stateCode = ICON_PROTECT; return true; }
+        if (HIDE_ICONS.has(n1)) stateCode = ICON_HIDE;
+      }
+      const r2 = getShortText(ic, 40);
+      if (r2) {
+        const n2 = r2.toLowerCase();
+        if (PROTECT_ICONS.has(n2)) { stateCode = ICON_PROTECT; return true; }
+        if (HIDE_ICONS.has(n2)) stateCode = ICON_HIDE;
       }
       return false;
     });
@@ -365,10 +422,12 @@
 
   function appendMetaAttrs(t, parts) {
     let found = false;
-    for (const attr of ["aria-label", "mattooltip", "title"]) {
-      const v = t.getAttribute(attr);
-      if (v) { parts.push(v); found = true; }
-    }
+    const a = t.getAttribute("aria-label");
+    if (a) { parts.push(a); found = true; }
+    const m = t.getAttribute("mattooltip");
+    if (m) { parts.push(m); found = true; }
+    const ti = t.getAttribute("title");
+    if (ti) { parts.push(ti); found = true; }
     return found;
   }
 
@@ -378,7 +437,7 @@
     if (elTip) parts.push(elTip);
     if (elTitle) parts.push(elTitle);
     if (row !== el) appendMetaAttrs(row, parts);
-    walkDescendants(el, 48, (cur) => appendMetaAttrs(cur, parts));
+    if (el.firstElementChild) walkDescendants(el, 48, (cur) => appendMetaAttrs(cur, parts));
     return parts.length > 0 ? parts.join(" ").trim().toLowerCase() : "";
   }
 
@@ -388,7 +447,7 @@
   function getHref(el, row, elHref, ancestorHref) {
     let h = elHref || (row !== el ? readHrefAttr(row) : "");
     if (h) return h.toLowerCase();
-    if (el.tagName !== "A") {
+    if (el.tagName !== "A" && el.firstElementChild) {
       walkDescendants(el, 48, (cur) => {
         if (cur.tagName !== "A") return false;
         h = readHrefAttr(cur);
@@ -517,13 +576,18 @@
 
   function walkNav(root) {
     if (!root || root.nodeType !== 1) return;
-    const stack = [root];
-    while (stack.length > 0) {
-      const el = stack.pop();
-      if (isHidden(el) || isSkipNode(el)) continue;
-      if (checkLocationEl(el) || isHidden(el)) continue;
-      if (isNavItem(el) && (processNavEl(el) || isHidden(el))) continue;
-      for (let c = el.lastElementChild; c; c = c.previousElementSibling) stack.push(c);
+    navStack.length = 0;
+    navStack.push(root);
+    try {
+      while (navStack.length > 0) {
+        const el = navStack.pop();
+        if (isHidden(el) || isSkipNode(el)) continue;
+        if (checkLocationEl(el) || isHidden(el)) continue;
+        if (isNavItem(el) && (processNavEl(el) || isHidden(el))) continue;
+        for (let c = el.lastElementChild; c; c = c.previousElementSibling) navStack.push(c);
+      }
+    } finally {
+      navStack.length = 0;
     }
   }
 
@@ -722,6 +786,7 @@
   let ssrPlaceholderDone = false;
 
   const navBatch = [], headerBatch = [], walkPath = [];
+  const navBatchSet = new Set(), headerBatchSet = new Set();
   const zoneCache = new Map(), matchedCache = new Map();
   const mutFlags = { overlay: false, disclaimer: false };
 
@@ -840,8 +905,18 @@
     return false;
   };
 
-  const pushUnique = (arr, el) => {
-    if (el && !isHidden(el) && arr.indexOf(el) === -1) arr.push(el);
+  const pushNav = (el) => {
+    if (el && !isHidden(el) && !navBatchSet.has(el)) {
+      navBatchSet.add(el);
+      navBatch.push(el);
+    }
+  };
+
+  const pushHeader = (el) => {
+    if (el && !isHidden(el) && !headerBatchSet.has(el)) {
+      headerBatchSet.add(el);
+      headerBatch.push(el);
+    }
   };
 
   const queueNavHost = (target, allowSelfFallback) => {
@@ -850,7 +925,7 @@
       (allowSelfFallback && (isNavItem(target) || isLocationNode(target)) ? target : null);
     if (host) {
       clearNavCacheUpTo(target, host);
-      pushUnique(navBatch, host);
+      pushNav(host);
     }
   };
 
@@ -866,17 +941,13 @@
       const n = added[j];
       if (n.nodeType === 1) {
         if (isHidden(n) || isSkipNode(n) || isRippleOrDecor(n)) continue;
-        if (!ssrPlaceholderDone) {
-          if (n.tagName === "INPUT-AREA-V2") ssrPlaceholderDone = true;
-          else if (n.tagName === "TEXTAREA" || n.childElementCount > 0) syncSsrPlaceholder(n);
-        }
         if (n.childElementCount === 0) {
-          if (isNavItem(n) || isLocationNode(n)) pushUnique(navBatch, n);
+          if (isNavItem(n) || isLocationNode(n)) pushNav(n);
           else if (n.firstChild || n.tagName === "MAT-ICON" || n.tagName === "GEM-ICON" || isIconClass(n.classList)) {
             queueNavHost(target, false);
           }
         } else {
-          pushUnique(navBatch, n);
+          pushNav(n);
         }
       } else if (n.nodeType === 3) {
         queueNavHost(target, false);
@@ -897,8 +968,8 @@
           state.cachedOverlay = n; observeTextRoot(n); mutFlags.overlay = true; continue;
         }
         if (isMenuPanel(n)) { observeTextRoot(n); mutFlags.overlay = true; continue; }
-        if (isNavRoot(n)) { observeTextRoot(n); pushUnique(navBatch, n); continue; }
-        if (isHeaderEl(n)) { state.cachedHeader = n; observeTextRoot(n); pushUnique(headerBatch, n); continue; }
+        if (isNavRoot(n)) { observeTextRoot(n); pushNav(n); continue; }
+        if (isHeaderEl(n)) { state.cachedHeader = n; observeTextRoot(n); pushHeader(n); continue; }
         if (isDisclaimerNode(n)) { hideEl(n); continue; }
         if (n.childElementCount === 0) {
           if (INPUT_TAGS.has(n.tagName)) mutFlags.disclaimer = true;
@@ -907,9 +978,9 @@
         if (!mutFlags.overlay && n.querySelector(MENU_PANEL_SEL)) mutFlags.overlay = true;
 
         const navs = topLevelNodes(n.querySelectorAll(NAV_ROOT_SEL));
-        for (let k = 0; k < navs.length; k++) { observeTextRoot(navs[k]); pushUnique(navBatch, navs[k]); }
+        for (let k = 0; k < navs.length; k++) { observeTextRoot(navs[k]); pushNav(navs[k]); }
         const hdrs = topLevelNodes(n.querySelectorAll(HEADER_SEL));
-        for (let k = 0; k < hdrs.length; k++) { observeTextRoot(hdrs[k]); pushUnique(headerBatch, hdrs[k]); }
+        for (let k = 0; k < hdrs.length; k++) { observeTextRoot(hdrs[k]); pushHeader(hdrs[k]); }
 
         if (
           !mutFlags.disclaimer &&
@@ -934,6 +1005,7 @@
         }
       } finally {
         navBatch.length = 0;
+        navBatchSet.clear();
       }
     }
     if (headerBatch.length > 0) {
@@ -941,6 +1013,7 @@
         for (let i = 0; i < headerBatch.length; i++) cleanHeader(headerBatch[i]);
       } finally {
         headerBatch.length = 0;
+        headerBatchSet.clear();
       }
     }
     if (mutFlags.overlay) cleanSettingsMenus();
@@ -958,26 +1031,43 @@
       mutFlags.overlay = mutFlags.disclaimer = false;
 
       const useCache = mutations.length > 1;
+      let lastTarget = null, lastZone = -1, lastMatched = null;
       try {
         for (let i = 0; i < mutations.length; i++) {
           const m = mutations[i];
           const type = m.type || "childList";
-          let target, added = null;
+          let target;
+          if (type === "characterData") {
+            target = m.target && m.target.parentElement;
+            if (!target || target.nodeType !== 1) continue;
+          } else {
+            target = m.target;
+          }
+
+          let zone, matched;
+          if (target === lastTarget) {
+            zone = lastZone;
+            matched = lastMatched;
+          } else if (target && target.nodeType === 1) {
+            zone = classifyTarget(target, useCache);
+            matched = zoneMatchedEl;
+            lastTarget = target;
+            lastZone = zone;
+            lastMatched = matched;
+          } else {
+            zone = ZONE_OTHER;
+            matched = null;
+          }
+          if (zone === ZONE_SKIP) continue;
+
+          let added = null;
           if (type === "childList") {
             added = m.addedNodes;
             if (!added || added.length === 0) continue;
-            target = m.target;
-          } else {
-            target = type === "characterData" ? m.target && m.target.parentElement : m.target;
-            if (!target || target.nodeType !== 1) continue;
+          } else if (!target || target.nodeType !== 1) {
+            continue;
           }
 
-          let zone = ZONE_OTHER, matched = null;
-          if (target && target.nodeType === 1) {
-            zone = classifyTarget(target, useCache);
-            matched = zoneMatchedEl;
-          }
-          if (zone === ZONE_SKIP) continue;
           if (zone === ZONE_OVERLAY) {
             if (type === "childList" && !hasRelevant(added, isOverlayNoise)) continue;
             if (matched) observeTextRoot(matched);
@@ -990,7 +1080,7 @@
           if (zone === ZONE_HEADER) {
             const hdrTarget = matched || target;
             observeTextRoot(hdrTarget);
-            pushUnique(headerBatch, hdrTarget);
+            pushHeader(hdrTarget);
             continue;
           }
           if (zone === ZONE_DISCLAIMER) {
