@@ -5,7 +5,7 @@ import zlib from "node:zlib";
 export const BUNDLE_ROOT_FILES = ["Cargo.toml", "Makefile", "install.sh", "README.md"];
 export const BUNDLE_DIRS = ["src", "extension", "assets", "tests", "scripts"];
 export const ANTI_1211_DISABLE_FEATURES =
-  "HeliumNoise,HeliumNoiseCanvas,HeliumNoiseAudio,HeliumNoiseCpuCores,ForceThirdPartyCookieBlocking";
+  "HeliumNoise,HeliumNoiseCanvas,HeliumNoiseAudio,HeliumNoiseCpuCores,ForceThirdPartyCookieBlocking,InfiniteTabsFreezing,CalculateNativeWinOcclusion,EnableBoundSessionCredentials,DeviceBoundSessions,BlockV8OptimizerOnUnfamiliarSites";
 export const DISABLED_EXT_IDS = [
   "blockjmkbacgjkknlgpkjjiijinjdanf",
   "jfnekidfgkhnfagaabpddmioknbjglgp",
@@ -54,37 +54,115 @@ export function patchPreferencesObject(input) {
   return out;
 }
 
+/**
+ * Pure Local State patcher disabling Helium's default Memory Saver tab freezing
+ * (`performance_tuning.high_efficiency_mode.state = 0`) so hidden/minimized Gemini tabs
+ * keep `accounts.google.com/RotateCookies` and BotGuard WAA renewal alive.
+ */
+export function patchLocalStateObject(input) {
+  if (!isPlainObject(input)) {
+    throw new TypeError("Local State root must be a JSON object");
+  }
+  const out = structuredClone(input);
+  if (!isPlainObject(out.performance_tuning)) out.performance_tuning = {};
+  if (!isPlainObject(out.performance_tuning.high_efficiency_mode)) {
+    out.performance_tuning.high_efficiency_mode = {};
+  }
+  out.performance_tuning.high_efficiency_mode.state = 0;
+  return out;
+}
+
 export function buildProfilePatcherScripts() {
   const nodeScript = `import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
 const profileDir = process.env.GL_PROFILE_DIR || path.join(os.homedir(), ".local", "share", "gemini-lite", "profile");
+const lockPath = path.join(profileDir, "SingletonLock");
+let lockExists = false;
 try {
-  fs.lstatSync(path.join(profileDir, "SingletonLock"));
-  process.exit(0);
+  fs.lstatSync(lockPath);
+  lockExists = true;
 } catch {}
+
+if (lockExists) {
+  let staleDeadPid = false;
+  try {
+    const target = fs.readlinkSync(lockPath);
+    const dash = target.lastIndexOf("-");
+    if (dash > 0) {
+      const host = target.slice(0, dash);
+      const pid = Number(target.slice(dash + 1));
+      const localHost = os.hostname().trim();
+      if (localHost && host === localHost && Number.isInteger(pid) && pid > 0) {
+        if (fs.existsSync("/proc")) {
+          staleDeadPid = !fs.existsSync("/proc/" + pid);
+        } else {
+          try {
+            process.kill(pid, 0);
+          } catch (e) {
+            if (e && e.code === "ESRCH") staleDeadPid = true;
+          }
+        }
+      }
+    }
+  } catch {}
+  if (!staleDeadPid) process.exit(0);
+  for (const name of ["SingletonLock", "SingletonCookie", "SingletonSocket"]) {
+    fs.rmSync(path.join(profileDir, name), { force: true });
+  }
+}
 
 const defaultDir = path.join(profileDir, "Default");
 fs.mkdirSync(defaultDir, { recursive: true });
-for (const sub of ["CacheStorage", "ScriptCache"]) {
-  fs.rmSync(path.join(defaultDir, "Service Worker", sub), { recursive: true, force: true });
+for (const rel of [
+  path.join("Service Worker", "CacheStorage"),
+  path.join("Service Worker", "ScriptCache"),
+  path.join("Code Cache", "js"),
+  "GPUCache",
+]) {
+  fs.rmSync(path.join(defaultDir, rel), { recursive: true, force: true });
 }
-fs.writeFileSync(path.join(profileDir, ".gl-anti1211-v2"), "v3.8.0\\n");
+fs.writeFileSync(path.join(profileDir, ".gl-anti1211-v3"), "v3.9.0\\n");
+
+const isObj = (v) => Boolean(v) && typeof v === "object" && !Array.isArray(v);
+const writeAtomicJson = (targetPath, obj) => {
+  const tmp = targetPath + ".gl." + process.pid + ".tmp";
+  fs.writeFileSync(tmp, JSON.stringify(obj));
+  fs.renameSync(tmp, targetPath);
+};
+
+const localStatePath = path.join(profileDir, "Local State");
+let ls = {};
+let lsValid = true;
+if (fs.existsSync(localStatePath)) {
+  try {
+    const parsed = JSON.parse(fs.readFileSync(localStatePath, "utf8"));
+    if (isObj(parsed)) ls = parsed;
+    else lsValid = false;
+  } catch {
+    lsValid = false;
+  }
+}
+if (lsValid) {
+  if (!isObj(ls.performance_tuning)) ls.performance_tuning = {};
+  if (!isObj(ls.performance_tuning.high_efficiency_mode)) ls.performance_tuning.high_efficiency_mode = {};
+  ls.performance_tuning.high_efficiency_mode.state = 0;
+  writeAtomicJson(localStatePath, ls);
+}
 
 const prefsPath = path.join(defaultDir, "Preferences");
 let obj = {};
 if (fs.existsSync(prefsPath)) {
   try {
     const parsed = JSON.parse(fs.readFileSync(prefsPath, "utf8"));
-    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) process.exit(0);
+    if (!isObj(parsed)) process.exit(0);
     obj = parsed;
   } catch {
     process.exit(0);
   }
 }
 
-const isObj = (v) => Boolean(v) && typeof v === "object" && !Array.isArray(v);
 if (!isObj(obj.extensions)) obj.extensions = {};
 if (!isObj(obj.extensions.settings)) obj.extensions.settings = {};
 for (const id of ${JSON.stringify(DISABLED_EXT_IDS)}) {
@@ -99,23 +177,62 @@ obj.profile.cookie_controls_mode = 0;
 if (!isObj(obj.net)) obj.net = {};
 obj.net.network_prediction_options = 0;
 
-const tmp = prefsPath + ".gl." + process.pid + ".tmp";
-fs.writeFileSync(tmp, JSON.stringify(obj));
-fs.renameSync(tmp, prefsPath);
+writeAtomicJson(prefsPath, obj);
 `;
 
-  const pythonScript = `import json, os, shutil, sys
+  const pythonScript = `import json, os, shutil, socket, sys
 from pathlib import Path
 
 profile = Path(os.environ.get("GL_PROFILE_DIR") or (Path.home() / ".local/share/gemini-lite/profile"))
-if (profile / "SingletonLock").is_symlink() or (profile / "SingletonLock").exists():
-    sys.exit(0)
+lock = profile / "SingletonLock"
+if lock.is_symlink() or lock.exists():
+    stale_dead_pid = False
+    try:
+        target = os.readlink(lock)
+        host, pid_s = target.rsplit("-", 1)
+        pid = int(pid_s)
+        if host == socket.gethostname().strip() and pid > 0 and Path("/proc").is_dir():
+            stale_dead_pid = not Path(f"/proc/{pid}").exists()
+    except Exception:
+        pass
+    if not stale_dead_pid:
+        sys.exit(0)
+    for name in ("SingletonLock", "SingletonCookie", "SingletonSocket"):
+        try:
+            (profile / name).unlink()
+        except FileNotFoundError:
+            pass
 
 default_dir = profile / "Default"
 default_dir.mkdir(parents=True, exist_ok=True)
-for sub in ("CacheStorage", "ScriptCache"):
-    shutil.rmtree(default_dir / "Service Worker" / sub, ignore_errors=True)
-(profile / ".gl-anti1211-v2").write_text("v3.8.0\\n", encoding="utf-8")
+for rel in ("Service Worker/CacheStorage", "Service Worker/ScriptCache", "Code Cache/js", "GPUCache"):
+    shutil.rmtree(default_dir / rel, ignore_errors=True)
+(profile / ".gl-anti1211-v3").write_text("v3.9.0\\n", encoding="utf-8")
+
+def write_atomic(path_obj, payload):
+    tmp = path_obj.with_name(f"{path_obj.name}.gl.{os.getpid()}.tmp")
+    tmp.write_text(json.dumps(payload, separators=(",", ":")), encoding="utf-8")
+    os.replace(tmp, path_obj)
+
+ls_path = profile / "Local State"
+ls_obj = {}
+ls_ok = True
+if ls_path.exists():
+    try:
+        parsed = json.loads(ls_path.read_text(encoding="utf-8"))
+        if isinstance(parsed, dict):
+            ls_obj = parsed
+        else:
+            ls_ok = False
+    except Exception:
+        ls_ok = False
+if ls_ok:
+    pt = ls_obj.setdefault("performance_tuning", {})
+    if isinstance(pt, dict):
+        hem = pt.setdefault("high_efficiency_mode", {})
+        if isinstance(hem, dict):
+            hem["state"] = 0
+            write_atomic(ls_path, ls_obj)
 
 prefs_path = default_dir / "Preferences"
 obj = {}
@@ -151,9 +268,7 @@ net = obj.setdefault("net", {})
 if not isinstance(net, dict): sys.exit(0)
 net["network_prediction_options"] = 0
 
-tmp = prefs_path.with_name(f"Preferences.gl.{os.getpid()}.tmp")
-tmp.write_text(json.dumps(obj, separators=(",", ":")), encoding="utf-8")
-os.replace(tmp, prefs_path)
+write_atomic(prefs_path, obj)
 `;
 
   return { nodeScript, pythonScript };
@@ -252,7 +367,7 @@ export function buildTarGzEntries(entries, mtimeSec = Math.floor(Date.now() / 10
 
 export function readVersions(rootDir) {
   let version = "3.0.0";
-  let extVersion = "3.8.0";
+  let extVersion = "3.9.0";
   try {
     const cargo = fs.readFileSync(path.join(rootDir, "Cargo.toml"), "utf8");
     const m = /^version\s*=\s*"([^"]+)"/m.exec(cargo);
@@ -322,17 +437,18 @@ ${wrappedB64}`;
     // Single-quoted bash -c payload (zero inner single quotes) for fish, zsh, and bash.
     const cmd =
       `bash -c 'set -e; T=$(mktemp -d); trap "rm -rf \\"$T\\"" EXIT; ` +
+      `P="$HOME/.local/share/gemini-lite/profile"; ` +
       `printf "%s" "${b64}" | base64 -d | tar -xzf - -C "$T"; ` +
       `"$HOME/.local/bin/gemini-lite" --close 2>/dev/null || true; ` +
-      `pkill -TERM -f "$HOME/.local/share/gemini-lite/profile" 2>/dev/null || true; ` +
-      `sleep 0.5; ` +
+      `pkill -TERM -f "$P" 2>/dev/null || true; ` +
+      `for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do pgrep -f "$P" >/dev/null 2>&1 || break; sleep 0.2; done; ` +
       `mkdir -p "$HOME/.local/share/gemini-lite"; ` +
       `rm -rf "$HOME/.local/share/gemini-lite/extension"; ` +
       `mv "$T/extension" "$HOME/.local/share/gemini-lite/extension"; ` +
       `if command -v node >/dev/null 2>&1; then node "$T/patch-prefs.mjs"; ` +
       `elif command -v python3 >/dev/null 2>&1; then python3 "$T/patch-prefs.py"; fi; ` +
       `echo "==> Correctif anti-1211 applique + Extension GeminiLite v${extVersion}"; ` +
-      `HELIUM_USER_FLAGS="--disable-features=${ANTI_1211_DISABLE_FEATURES}" nohup "$HOME/.local/bin/gemini-lite" >/dev/null 2>&1 &'`;
+      `HELIUM_USER_FLAGS="--disable-background-timer-throttling --disable-renderer-backgrounding --disable-backgrounding-occluded-windows --disable-features=${ANTI_1211_DISABLE_FEATURES}" nohup "$HOME/.local/bin/gemini-lite" >/dev/null 2>&1 &'`;
 
     quickCache = { sig, cmd, extVersion };
     return { extVersion, cmd };

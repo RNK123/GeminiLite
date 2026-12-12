@@ -7,9 +7,6 @@
       "initiatorDomains": ["gemini.google.com"],
       "excludedResourceTypes": ["main_frame"],
       "requestDomains": [
-        "firebaselogging-pa.googleapis.com",
-        "firebaselogging.googleapis.com",
-        "csp.withgoogle.com",
         "google-analytics.com",
         "analytics.google.com",
         "googletagmanager.com",
@@ -17,33 +14,16 @@
         "doubleclick.net",
         "googlesyndication.com",
         "googleadservices.com",
-        "ogads-pa.clients6.google.com",
-        "clientmetrics-pa.googleapis.com",
-        "feedback-pa.clients6.google.com",
-        "adservice.google.com",
-        "clienttracing-pa.clients6.google.com",
-        "clienttracing-pa.googleapis.com",
-        "scone-pa.clients6.google.com",
-        "feedback.googleusercontent.com"
+        "adservice.google.com"
       ]
     }
   },
-  { "id": 2,  "priority": 1, "action": { "type": "block" }, "condition": { "urlFilter": "||play.google.com/log^", "initiatorDomains": ["gemini.google.com"], "excludedResourceTypes": ["main_frame"] } },
-  { "id": 3,  "priority": 1, "action": { "type": "block" }, "condition": { "urlFilter": "||play.googleapis.com/log^", "initiatorDomains": ["gemini.google.com"], "excludedResourceTypes": ["main_frame"] } },
-  { "id": 4,  "priority": 1, "action": { "type": "block" }, "condition": { "urlFilter": "||www.google.com/log^", "initiatorDomains": ["gemini.google.com"], "excludedResourceTypes": ["main_frame"] } },
-  { "id": 5,  "priority": 1, "action": { "type": "block" }, "condition": { "urlFilter": "||google.com/gen_204^", "initiatorDomains": ["gemini.google.com"], "excludedResourceTypes": ["main_frame"] } },
-  { "id": 6,  "priority": 1, "action": { "type": "block" }, "condition": { "urlFilter": "||google.com/pagead/", "initiatorDomains": ["gemini.google.com"], "excludedResourceTypes": ["main_frame"] } },
-  { "id": 7,  "priority": 1, "action": { "type": "block" }, "condition": { "urlFilter": "||google.fr/pagead/", "initiatorDomains": ["gemini.google.com"], "excludedResourceTypes": ["main_frame"] } },
-  { "id": 8,  "priority": 1, "action": { "type": "block" }, "condition": { "urlFilter": "||google.com/ccm/collect", "initiatorDomains": ["gemini.google.com"], "excludedResourceTypes": ["main_frame"] } },
-  { "id": 9,  "priority": 1, "action": { "type": "block" }, "condition": { "urlFilter": "||www.google.com/tools/feedback/", "initiatorDomains": ["gemini.google.com"], "excludedResourceTypes": ["main_frame"] } },
-  { "id": 10, "priority": 1, "action": { "type": "block" }, "condition": { "urlFilter": "||www.gstatic.com/feedback/", "initiatorDomains": ["gemini.google.com"], "excludedResourceTypes": ["main_frame"] } },
-  { "id": 11, "priority": 1, "action": { "type": "block" }, "condition": { "urlFilter": "||gstatic.com/uservoice/", "initiatorDomains": ["gemini.google.com"], "excludedResourceTypes": ["main_frame"] } },
-  { "id": 12, "priority": 1, "action": { "type": "block" }, "condition": { "urlFilter": "||ogs.google.com/widget/app^", "initiatorDomains": ["gemini.google.com"], "excludedResourceTypes": ["main_frame"] } },
-  { "id": 13, "priority": 1, "action": { "type": "block" }, "condition": { "urlFilter": "||ogs.google.com/u/*/widget/app^", "initiatorDomains": ["gemini.google.com"], "excludedResourceTypes": ["main_frame"] } },
-  { "id": 14, "priority": 1, "action": { "type": "block" }, "condition": { "urlFilter": "||support.google.com/inproduct_help/", "initiatorDomains": ["gemini.google.com"], "excludedResourceTypes": ["main_frame"] } },
-  { "id": 15, "priority": 1, "action": { "type": "block" }, "condition": { "urlFilter": "||support.google.com/inapp/", "initiatorDomains": ["gemini.google.com"], "excludedResourceTypes": ["main_frame"] } },
-  { "id": 16, "priority": 1, "action": { "type": "block" }, "condition": { "urlFilter": "||gemini.google.com/_/BardChatUi/cspreport^", "initiatorDomains": ["gemini.google.com"], "excludedResourceTypes": ["main_frame"] } },
-  { "id": 17, "priority": 1, "action": { "type": "block" }, "condition": { "urlFilter": "||gemini.google.com/u/*/_/BardChatUi/cspreport^", "initiatorDomains": ["gemini.google.com"], "excludedResourceTypes": ["main_frame"] } },
-  { "id": 18, "priority": 1, "action": { "type": "block" }, "condition": { "urlFilter": "||gemini.google.com/_/BardChatUi/jserror^", "initiatorDomains": ["gemini.google.com"], "excludedResourceTypes": ["main_frame"] } },
-  { "id": 19, "priority": 1, "action": { "type": "block" }, "condition": { "urlFilter": "||gemini.google.com/u/*/_/BardChatUi/jserror^", "initiatorDomains": ["gemini.google.com"], "excludedResourceTypes": ["main_frame"] } }
+  { "id": 2, "priority": 1, "action": { "type": "block" }, "condition": { "urlFilter": "||google.com/pagead/", "initiatorDomains": ["gemini.google.com"], "excludedResourceTypes": ["main_frame"] } },
+  { "id": 3, "priority": 1, "action": { "type": "block" }, "condition": { "urlFilter": "||google.fr/pagead/", "initiatorDomains": ["gemini.google.com"], "excludedResourceTypes": ["main_frame"] } },
+  { "id": 4, "priority": 1, "action": { "type": "block" }, "condition": { "urlFilter": "||google.com/ccm/collect", "initiatorDomains": ["gemini.google.com"], "excludedResourceTypes": ["main_frame"] } },
+  { "id": 5, "priority": 1, "action": { "type": "block" }, "condition": { "urlFilter": "||www.google.com/tools/feedback/", "initiatorDomains": ["gemini.google.com"], "excludedResourceTypes": ["main_frame"] } },
+  { "id": 6, "priority": 1, "action": { "type": "block" }, "condition": { "urlFilter": "||www.gstatic.com/feedback/", "initiatorDomains": ["gemini.google.com"], "excludedResourceTypes": ["main_frame"] } },
+  { "id": 7, "priority": 1, "action": { "type": "block" }, "condition": { "urlFilter": "||gstatic.com/uservoice/", "initiatorDomains": ["gemini.google.com"], "excludedResourceTypes": ["main_frame"] } },
+  { "id": 8, "priority": 1, "action": { "type": "block" }, "condition": { "urlFilter": "||support.google.com/inproduct_help/", "initiatorDomains": ["gemini.google.com"], "excludedResourceTypes": ["main_frame"] } },
+  { "id": 9, "priority": 1, "action": { "type": "block" }, "condition": { "urlFilter": "||support.google.com/inapp/", "initiatorDomains": ["gemini.google.com"], "excludedResourceTypes": ["main_frame"] } }
 ]

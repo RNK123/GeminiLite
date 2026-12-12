@@ -349,16 +349,16 @@ function renderHtml() {
     </header>
 
     <div class="fix-banner" role="region" aria-label="Correctif erreur 1211">
-      <strong>Correctif permanent de l'erreur Gemini (1211) activé — Extension v${escapeHtml(extVersion)}</strong>
+      <strong>Correctif complet anti-(1211) au 1er essai — Extension v${escapeHtml(extVersion)}</strong>
       <p>
-        Désactive le bruit anti-empreinte Helium (<code>HeliumNoise</code> Canvas/Audio/CPU) et le blocage des cookies inter-domaines Google dans le profil isolé, retire toute injection dans le monde JS principal (BotGuard/WAA 100 % natif) et purge le cache Service Worker sans toucher à ta session Google.
+        Empêche le gel d'onglet Helium (<code>InfiniteTabsFreezing</code> + <code>MemorySaver</code> dans <code>Local State</code>) pour que le renouvellement des jetons <code>RotateCookies</code> / BotGuard ne s'interrompe plus en arrière-plan (<code>Meta+G</code>), auto-répare les verrous <code>SingletonLock</code> orphelins, autorise les RPC <code>scone-pa</code> / <code>gen_204</code> et désactive <code>HeliumNoise</code> sans toucher à ta session Google.
       </p>
     </div>
 
     <section class="card card-featured">
       <h2>Mise à jour 1-clic &amp; correctif (1211) — sans téléchargement</h2>
       <p>
-        Clique sur l'option recommandée ci-dessous puis colle dans ton terminal CachyOS (compatible <code>fish</code>, <code>zsh</code> et <code>bash</code>). Ta connexion Google est intégralement conservée.
+        Utilise la <strong>Mise à jour complète</strong> ci-dessous une fois pour recompiler également <code>~/.local/bin/gemini-lite</code> (compatible <code>fish</code>, <code>zsh</code> et <code>bash</code>). Ta connexion Google est intégralement conservée.
       </p>
       <div class="steps">
         <div class="step">
@@ -366,7 +366,7 @@ function renderHtml() {
             <span class="step-title">Recommandé · Mise à jour complète A-Z (Binaire Rust + Extension v${escapeHtml(extVersion)})</span>
             <button class="btn btn-primary" id="full-update-btn" type="button">Copier la mise à jour complète</button>
           </div>
-          <div class="hint" id="full-update-status">Recompile le lanceur Rust optimisé (~2 s), installe l'extension v${escapeHtml(extVersion)}, corrige le profil isolé et relance GeminiLite.</div>
+          <div class="hint" id="full-update-status">Recompile le lanceur Rust anti-gel (~2 s), installe l'extension v${escapeHtml(extVersion)}, répare Preferences + Local State et relance GeminiLite.</div>
         </div>
 
         <div class="step">
@@ -374,7 +374,7 @@ function renderHtml() {
             <span class="step-title">Instantané · Patch profil Helium + Extension v${escapeHtml(extVersion)} (sans compilation)</span>
             <button class="btn" id="quick-ext-btn" type="button">Copier le patch instantané</button>
           </div>
-          <div class="hint" id="quick-ext-status">Applique le correctif anti-1211 sur Preferences + Service Worker et met à jour l'extension en 1 seconde.</div>
+          <div class="hint" id="quick-ext-status">Attend la fermeture propre d'Helium, nettoie SingletonLock/caches, patche Preferences + Local State et met à jour l'extension.</div>
         </div>
       </div>
 

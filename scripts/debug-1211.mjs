@@ -22,10 +22,10 @@ const useNormalWindow = args.has("--normal") || args.has("--window");
 const disableExt = args.has("--no-ext");
 const rawHelium = args.has("--raw-helium");
 const ANTI_1211_DISABLE_FEATURES =
-  "HeliumNoise,HeliumNoiseCanvas,HeliumNoiseAudio,HeliumNoiseCpuCores,ForceThirdPartyCookieBlocking";
+  "HeliumNoise,HeliumNoiseCanvas,HeliumNoiseAudio,HeliumNoiseCpuCores,ForceThirdPartyCookieBlocking,InfiniteTabsFreezing,CalculateNativeWinOcclusion,EnableBoundSessionCredentials,DeviceBoundSessions,BlockV8OptimizerOnUnfamiliarSites";
 
 const INTERESTING_URL_RE =
-  /StreamGenerate|batchexecute|RotateCookies|ListAccounts|CheckConnection|waa-pa|jnn-pa|accounts\.google\.com|BardChatUi/i;
+  /StreamGenerate|batchexecute|RotateCookies|ListAccounts|CheckConnection|waa-pa|jnn-pa|scone-pa|gen_204|accounts\.google\.com|BardChatUi/i;
 const SAFE_REQ_HEADERS = new Set([
   "sec-fetch-site",
   "sec-fetch-mode",
@@ -171,17 +171,23 @@ function readExtVersion() {
 }
 
 function readSafeProfilePrefs() {
+  let localStateEfficiency = "missing";
+  try {
+    const ls = JSON.parse(fs.readFileSync(path.join(PROFILE_DIR, "Local State"), "utf8"));
+    localStateEfficiency = ls?.performance_tuning?.high_efficiency_mode?.state ?? "default(2=MemorySaverOn)";
+  } catch {}
   try {
     const p = JSON.parse(fs.readFileSync(path.join(PROFILE_DIR, "Default", "Preferences"), "utf8"));
     return {
       heliumNoiseEnabled: p?.helium?.noise?.enabled ?? "default(true)",
       cookieControlsMode: p?.profile?.cookie_controls_mode ?? "default(1=BlockThirdParty)",
       networkPredictionOptions: p?.net?.network_prediction_options ?? "default(2=Disabled)",
+      highEfficiencyModeState: localStateEfficiency,
       ublockDisabled: Array.isArray(p?.extensions?.settings?.blockjmkbacgjkknlgpkjjiijinjdanf?.disable_reasons)
         && p.extensions.settings.blockjmkbacgjkknlgpkjjiijinjdanf.disable_reasons.includes(1),
     };
   } catch {
-    return { status: "missing-or-unreadable" };
+    return { status: "missing-or-unreadable", highEfficiencyModeState: localStateEfficiency };
   }
 }
 
@@ -197,7 +203,7 @@ async function main() {
 
   console.log("==> Fermeture de l'instance GeminiLite existante...");
   stopExistingGeminiLite();
-  await new Promise((r) => setTimeout(r, 700));
+  await new Promise((r) => setTimeout(r, 1200));
 
   const launchArgs = [
     "--remote-debugging-port=0",
@@ -205,7 +211,12 @@ async function main() {
     `--user-data-dir=${PROFILE_DIR}`,
   ];
   if (!rawHelium) {
-    launchArgs.push(`--disable-features=${ANTI_1211_DISABLE_FEATURES}`);
+    launchArgs.push(
+      "--disable-background-timer-throttling",
+      "--disable-renderer-backgrounding",
+      "--disable-backgrounding-occluded-windows",
+      `--disable-features=${ANTI_1211_DISABLE_FEATURES}`,
+    );
   }
   if (disableExt) {
     launchArgs.push("--disable-extensions");

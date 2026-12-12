@@ -307,7 +307,13 @@ html:not(.gl-raw-ui) {
     -webkit-backdrop-filter: none !important;
   }
 
-  /* 4. 180 Hz reactivity: layout-thrashing transitions, ripples, delays & shimmers */
+  /* 4. 180 Hz reactivity: 1ms Angular-safe durations on interactive containers, none on decorative ripples */
+  & .mat-mdc-button-persistent-ripple::before, & .mdc-button__ripple::before,
+  & .mdc-icon-button__ripple::before, & .mat-mdc-focus-indicator {
+    transition: none !important;
+    animation: none !important;
+  }
+
   & .chat-container, & .send-button-container, & .initial-input-area-container, & input-area-v2,
   & .input-area-container, & .text-input-field, & .lm-input-redesign, & model-response-content,
   & .modular-zero-state-container, & .assistant-messages-primary-container, & .response-footer,
@@ -315,12 +321,6 @@ html:not(.gl-raw-ui) {
   & .text-input-field_textarea-wrapper.fullscreen, & .text-input-field_textarea-wrapper.pre-fullscreen,
   & .processing-state_container, & .processing-state_row, & .processing-state-container-content-wrapper,
   & .thought-content-cap, & .expandable-section-content,
-  & .mat-mdc-button-persistent-ripple::before, & .mdc-button__ripple::before,
-  & .mdc-icon-button__ripple::before, & .mat-mdc-focus-indicator {
-    transition: none !important;
-    animation: none !important;
-  }
-
   & .cdk-overlay-backdrop,
   & .user-query-container .query-text.query-text-animated,
   & .mat-expansion-panel-content-wrapper,
@@ -328,6 +328,8 @@ html:not(.gl-raw-ui) {
   & .mat-mdc-tab-body-wrapper {
     transition-duration: 1ms !important;
     transition-delay: 0ms !important;
+    animation-duration: 1ms !important;
+    animation-delay: 0ms !important;
   }
 
   & .mat-ripple-element {

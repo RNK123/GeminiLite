@@ -15,47 +15,59 @@ const GEMINI_URL: &str = "https://gemini.google.com/app";
 const DISK_CACHE_SIZE_BYTES: &str = "268435456";
 const GPU_MEM_LIMIT_MB: &str = "128";
 const RASTER_THREADS: &str = "2";
-const ISOLATED_JS_FLAGS: &str =
-    "--max-semi-space-size=4 --memory-reducer-for-small-heaps --flush-bytecode --flush-baseline-code";
 
 // Vulkan is incompatible with --ozone-platform=wayland in Helium 158; applied on X11 only.
 const GPU_FEATURES: &[&str] = &["Vulkan", "DefaultANGLEVulkan", "VulkanFromANGLE"];
 
+// Features that MUST stay disabled in the isolated Gemini profile even if present in user/system flags,
+// preventing Helium anti-fingerprinting noise, tab freezing, and broken DBSC deferral from causing (1211).
+const ANTI_1211_FORCED_DISABLED: &[&str] = &[
+    "HeliumNoise", "HeliumNoiseCanvas", "HeliumNoiseAudio", "HeliumNoiseCpuCores",
+    "ForceThirdPartyCookieBlocking", "InfiniteTabsFreezing", "CalculateNativeWinOcclusion",
+    "EnableBoundSessionCredentials", "DeviceBoundSessions", "BlockV8OptimizerOnUnfamiliarSites",
+    "SpoofWebGLInfo", "RemoveClientHints", "ReducedSystemInfo",
+    "NoReferrers", "NoCrossOriginReferrers", "MinimalReferrers", "GlobalPrivacyControlForce",
+];
+
 // Verified against Helium 0.22.7.1 (Chromium 158):
-// - Disables HeliumNoise* (canvas/audio/CPU anti-fingerprinting noise enabled by default in Helium)
-//   and ForceThirdPartyCookieBlocking so Google BotGuard/WAA attestation never fails with error (1211).
-// - Disables browser-chrome bloat & SpareRendererForSitePerProcess (~80 MB idle renderer saved).
+// - Disables HeliumNoise*, third-party cookie blocking, and InfiniteTabsFreezing (anti-1211).
+// - Disables browser-chrome bloat & SpareRendererForSitePerProcess (~80 MB idle renderer saved)
+//   while preserving Blink's MemoryCacheStrongReference and V8 JIT/scavenger for BotGuard/WAA.
 const ISOLATED_DISABLE_FEATURES: &[&str] = &[
     "HeliumNoise", "HeliumNoiseCanvas", "HeliumNoiseAudio", "HeliumNoiseCpuCores",
-    "ForceThirdPartyCookieBlocking", "SpareRendererForSitePerProcess", "Prerender2",
+    "ForceThirdPartyCookieBlocking", "InfiniteTabsFreezing", "CalculateNativeWinOcclusion",
+    "EnableBoundSessionCredentials", "DeviceBoundSessions", "BlockV8OptimizerOnUnfamiliarSites",
+    "SpareRendererForSitePerProcess", "Prerender2", "BackForwardCache",
     "MediaRouter", "OptimizationHints", "OptimizationTargetPrediction", "Translate",
     "AutofillServerCommunication", "ReadingList", "LiveCaption", "HeavyAdIntervention",
     "PreloadMediaEngagementData", "LensOverlay", "GlobalMediaControls", "TabHoverCardImages",
     "ShoppingList", "HistoryEmbeddings", "Compose", "WallpaperSearch", "Glic",
-    "HistoryClusters", "SegmentationPlatform", "BackForwardCache", "MemoryCacheStrongReference",
+    "HistoryClusters", "SegmentationPlatform",
     "PartitionAllocLargeThreadCacheSize", "PartitionAllocLargeEmptySlotSpanRing",
-    "V8ScavengerHigherCapacity", "LessAggressiveParkableString",
     "AttributionReporting", "BrowsingTopics", "Fledge", "InterestGroupStorage",
 ];
 
+// Safe passive allocator/compositor optimizations only.
+// Never enable Canvas2DHibernation*, IntensiveWakeUpThrottling, AlignWakeUps, MemoryPurgeOnFreeze,
+// or 2s V8MemoryReducerDelay: they hibernate BotGuard's offscreen 2D canvas and stall hidden
+// accounts.google.com/RotateCookies timers, causing error (1211) until the user retries 2-3 times.
 const ISOLATED_ENABLE_FEATURES: &[&str] = &[
-    "UseZstdForParkableStrings", "CompressParkableStrings", "ANGLETrimMemory",
+    "UseZstdForParkableStrings", "ANGLETrimMemory",
     "ReclaimOldPrepaintTiles", "ReclaimPrepaintTilesWhenIdle", "EvictionUnlocksResources",
     "ThrottleRepeatedNoDamageFrames", "MemoryCacheIntelligentPruning",
-    "MemoryPurgeInBackground", "MemoryPurgeOnFreeze",
     "PartitionAllocMemoryReclaimer", "PartitionAllocUseDenserDistribution",
     "PartitionAllocSortSmallerSlotSpanFreeLists",
-    "V8MemoryReducer", "V8MemoryReducerDelay:V8MemoryReducerDelayInSeconds/2",
-    "Canvas2DHibernation", "Canvas2DHibernationReleaseTransferMemory",
-    "Canvas2DReclaimUnusedResources", "AlignWakeUps", "IntensiveWakeUpThrottling",
 ];
 
-// Verified CLI switches in Helium 0.22.7.1 (Chromium 158).
+// Keep the single dedicated Gemini tab unthrottled when minimized/occluded via Meta+G (--toggle)
+// so __Secure-1PSIDTS cookie rotation and BotGuard WAA tokens never expire in the background.
 const ISOLATED_COLD_START_FLAGS: &[&str] = &[
-    "--process-per-site", "--no-first-run", "--no-default-browser-check",
+    "--no-first-run", "--no-default-browser-check",
     "--disable-default-apps", "--disable-component-update",
-    "--disable-component-extensions-with-background-pages", "--disable-background-networking",
     "--disable-sync", "--no-pings", "--disable-breakpad",
+    "--disable-background-timer-throttling",
+    "--disable-renderer-backgrounding",
+    "--disable-backgrounding-occluded-windows",
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -435,7 +447,13 @@ fn build_direct_args(
     merger.push_unique("--enable-zero-copy");
 
     if mode.isolated {
-        merger.other.retain(|f| f != "--disable-extensions");
+        merger.other.retain(|f| {
+            !matches!(
+                f.as_str(),
+                "--disable-extensions" | "--process-per-site" | "--disable-background-networking"
+            )
+        });
+        FlagMerger::remove_features(&mut merger.enable_features, ANTI_1211_FORCED_DISABLED);
         merger.set_or_replace_prefix("--user-data-dir=", format!("--user-data-dir={}", profile_dir.display()));
         merger.set_or_replace_prefix("--load-extension=", format!("--load-extension={}", ext_dir.display()));
         merger.set_or_replace_prefix(
@@ -454,9 +472,6 @@ fn build_direct_args(
         }
         if !merger.has_prefix("--num-raster-threads=") {
             merger.push_unique(&format!("--num-raster-threads={RASTER_THREADS}"));
-        }
-        if !merger.has_prefix("--js-flags=") {
-            merger.push_unique(&format!("--js-flags={ISOLATED_JS_FLAGS}"));
         }
         for flag in ISOLATED_COLD_START_FLAGS {
             merger.push_unique(flag);
@@ -540,8 +555,10 @@ mod tests {
         let conf_flags = vec![
             "--load-extension=/some/other/ext".to_string(),
             "--disable-extensions".to_string(),
+            "--process-per-site".to_string(),
+            "--disable-background-networking".to_string(),
             "--ozone-platform-hint=auto".to_string(),
-            "--enable-features=Vulkan:param/1,CustomFeat".to_string(),
+            "--enable-features=Vulkan:param/1,CustomFeat,HeliumNoise,InfiniteTabsFreezing".to_string(),
             "--disable-features=ExistingDisabled,Translate".to_string(),
             "--enable-gpu-rasterization".to_string(),
             "--enable-zero-copy".to_string(),
@@ -555,8 +572,13 @@ mod tests {
         assert!(has(&args, &format!("--disable-extensions-except={EXT_PATH}")));
         assert!(has(&args, &format!("--user-data-dir={PROF_PATH}")));
         assert_eq!(count_prefix(&args, "--disk-cache-dir="), 0);
-        assert!(has(&args, "--disk-cache-size=268435456") && has(&args, "--process-per-site"));
+        assert!(has(&args, "--disk-cache-size=268435456"));
+        assert!(!has(&args, "--process-per-site") && !has(&args, "--disable-background-networking"));
+        assert!(has(&args, "--disable-background-timer-throttling"));
+        assert!(has(&args, "--disable-renderer-backgrounding"));
+        assert!(has(&args, "--disable-backgrounding-occluded-windows"));
         assert_eq!(count_prefix(&args, "--origin-to-force-quic-on="), 0);
+        assert_eq!(count_prefix(&args, "--js-flags="), 0);
         assert!(has(&args, "--ui-toolkit=fallback") && has(&args, "--enable-wayland-ime"));
         assert!(has(&args, "--force-dark-mode"));
         assert_eq!(count_prefix(&args, "--ozone-platform"), 1);
@@ -565,11 +587,12 @@ mod tests {
         assert!(has(&args, "--force-gpu-mem-available-mb=128"));
         assert!(has(&args, "--gpu-rasterization-msaa-sample-count=0"));
         assert!(has(&args, "--num-raster-threads=2"));
-        assert!(has(&args, &format!("--js-flags={ISOLATED_JS_FLAGS}")));
 
         assert_eq!(count_prefix(&args, "--enable-features="), 1);
         let enabled = find_prefix(&args, "--enable-features=");
         assert!(enabled.contains("CustomFeat") && !enabled.contains("Vulkan"));
+        assert!(!enabled.contains("HeliumNoise") && !enabled.contains("InfiniteTabsFreezing"));
+        assert!(!enabled.contains("Canvas2DHibernation") && !enabled.contains("IntensiveWakeUpThrottling"));
         for feat in ISOLATED_ENABLE_FEATURES {
             assert!(enabled.contains(feat), "missing enabled feature {feat}");
         }
@@ -578,10 +601,12 @@ mod tests {
         let disabled = find_prefix(&args, "--disable-features=");
         for must_have in [
             "ExistingDisabled", "HeliumNoise", "HeliumNoiseCanvas", "HeliumNoiseAudio",
-            "HeliumNoiseCpuCores", "ForceThirdPartyCookieBlocking", "SpareRendererForSitePerProcess",
+            "HeliumNoiseCpuCores", "ForceThirdPartyCookieBlocking", "InfiniteTabsFreezing",
+            "CalculateNativeWinOcclusion", "SpareRendererForSitePerProcess",
         ] {
             assert!(disabled.contains(must_have), "missing {must_have}");
         }
+        assert!(!disabled.contains("MemoryCacheStrongReference"));
         assert!(!disabled.contains("NetworkServiceOutOfProcess"));
         assert!(!disabled.contains("AudioServiceOutOfProcess"));
         for feat in ISOLATED_DISABLE_FEATURES {
@@ -692,16 +717,16 @@ mod tests {
         let conf = vec![
             "--use-angle=gl-egl".to_string(),
             "--force-gpu-mem-available-mb=256".to_string(),
-            "--js-flags=--max-semi-space-size=8".to_string(),
-            "--disable-features=V8MemoryReducerDelay".to_string(),
+            "--js-flags=--max-semi-space-size=16".to_string(),
+            "--disable-features=ANGLETrimMemory".to_string(),
         ];
         let args = build_direct_args(
             ISO_APP, conf, Path::new(EXT_PATH), Path::new(PROF_PATH), true, PortalTheme::Dark, true,
         );
         assert!(has(&args, "--use-angle=gl-egl") && !has(&args, "--use-angle=vulkan"));
         assert!(has(&args, "--force-gpu-mem-available-mb=256"));
-        assert!(has(&args, "--js-flags=--max-semi-space-size=8"));
-        assert!(!find_prefix(&args, "--enable-features=").contains("V8MemoryReducerDelay"));
+        assert!(has(&args, "--js-flags=--max-semi-space-size=16"));
+        assert!(!find_prefix(&args, "--enable-features=").contains("ANGLETrimMemory"));
     }
 
     #[test]

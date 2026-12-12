@@ -38,7 +38,7 @@ test("manifest.json: valid MV3, deterministic key, background worker, expected c
   assert(idMatch, "src/native_host.rs must define EXTENSION_ID");
   assert.strictEqual(computedId, idMatch[1], "manifest key must match EXTENSION_ID in src/native_host.rs");
 
-  assert.strictEqual(m.version, "3.8.0");
+  assert.strictEqual(m.version, "3.9.0");
   assert.deepStrictEqual(m.background, { service_worker: "background.js" });
   assert.deepStrictEqual(m.permissions, ["declarativeNetRequest", "nativeMessaging", "tabs"]);
   assert.strictEqual(m.declarative_net_request.rule_resources.length, 1);
@@ -80,11 +80,10 @@ test("manifest.json & Makefile EXT_FILES: 100% synced with extension/ directory"
   assert.deepStrictEqual([...makeFiles].sort(), diskFiles, "Makefile EXT_FILES must match extension/ files");
 });
 
-test("rules.json: valid DNR rules, unique IDs, full domain coverage, connectivity probe allowed", () => {
+test("rules.json: valid DNR rules, unique IDs, third-party ad domains only, first-party Google RPCs never blocked", () => {
   const rules = JSON.parse(readExt("rules.json"));
-  assert(Array.isArray(rules) && rules.length >= 15 && rules.length <= 25);
+  assert(Array.isArray(rules) && rules.length === 9, "expected 9 sequential DNR rules");
 
-  assert.strictEqual(rules.length, 19, "expected 19 sequential DNR rules");
   const ids = new Set();
   rules.forEach((r, idx) => {
     assert.strictEqual(r.id, idx + 1, `expected sequential rule id ${idx + 1}, got ${r.id}`);
@@ -101,9 +100,6 @@ test("rules.json: valid DNR rules, unique IDs, full domain coverage, connectivit
   const domainRule = rules.find((r) => Array.isArray(r.condition.requestDomains));
   assert(domainRule, "expected consolidated requestDomains rule");
   const expectedDomains = [
-    "firebaselogging-pa.googleapis.com",
-    "firebaselogging.googleapis.com",
-    "csp.withgoogle.com",
     "google-analytics.com",
     "analytics.google.com",
     "googletagmanager.com",
@@ -111,42 +107,47 @@ test("rules.json: valid DNR rules, unique IDs, full domain coverage, connectivit
     "doubleclick.net",
     "googlesyndication.com",
     "googleadservices.com",
-    "ogads-pa.clients6.google.com",
-    "clientmetrics-pa.googleapis.com",
-    "feedback-pa.clients6.google.com",
     "adservice.google.com",
-    "clienttracing-pa.clients6.google.com",
-    "clienttracing-pa.googleapis.com",
-    "scone-pa.clients6.google.com",
-    "feedback.googleusercontent.com",
   ];
-  for (const d of expectedDomains) {
-    assert(domainRule.condition.requestDomains.includes(d), `missing domain ${d}`);
-  }
+  assert.deepStrictEqual(domainRule.condition.requestDomains, expectedDomains);
   for (const neverBlock of [
     "www.gstatic.com",
     "gstatic.com",
     "waa-pa.clients6.google.com",
     "jnn-pa.googleapis.com",
     "signaler-pa.clients6.google.com",
+    "scone-pa.clients6.google.com",
+    "ogads-pa.clients6.google.com",
+    "clientmetrics-pa.googleapis.com",
     "accounts.google.com",
     "ogs.google.com",
+    "play.google.com",
+    "play.googleapis.com",
   ]) {
     assert(!domainRule.condition.requestDomains.includes(neverBlock), `must never block ${neverBlock}`);
   }
 
   const urlFilters = rules.map((r) => r.condition.urlFilter).filter(Boolean);
   for (const required of [
-    "||play.google.com/log^",
-    "||play.googleapis.com/log^",
-    "||www.google.com/log^",
-    "||gemini.google.com/_/BardChatUi/jserror^",
-    "||gemini.google.com/u/*/_/BardChatUi/jserror^",
+    "||google.com/pagead/",
+    "||google.com/ccm/collect",
+    "||www.google.com/tools/feedback/",
     "||support.google.com/inapp/",
   ]) {
     assert(urlFilters.includes(required), `missing urlFilter ${required}`);
   }
-  for (const critical of ["generate_204", "waa-pa", "jnn-pa", "signaler-pa", "StreamGenerate", "accounts.google.com"]) {
+  for (const critical of [
+    "gen_204",
+    "generate_204",
+    "waa-pa",
+    "jnn-pa",
+    "signaler-pa",
+    "scone-pa",
+    "BardChatUi",
+    "StreamGenerate",
+    "accounts.google.com",
+    "play.google.com",
+  ]) {
     assert(!urlFilters.some((u) => u.includes(critical)), `${critical} must never be blocked by DNR`);
   }
 });
@@ -956,6 +957,12 @@ test("clean.js: disclaimer guards, skip subtrees, sidebar transition deferral & 
 
   assert(isHidden(explicitDisclaimer), "Explicit <hallucination-disclaimer> must be hidden");
   assert(!isHidden(modelRespWrap), "Container holding <model-response> must never be hidden");
+
+  // Auth/BotGuard <iframe> subtrees must be completely skipped by MutationObserver
+  const botguardIframe = el("iframe", { src: "https://accounts.google.com/RotateCookiesPage" });
+  body.appendChild(botguardIframe);
+  mainObs.cb([{ type: "childList", target: body, addedNodes: [botguardIframe] }]);
+  assert(!isHidden(botguardIframe), "Auth/BotGuard iframe must never be touched by clean.js");
 
   // 1. Late-added nav + header clutter is cleaned immediately (no 340ms deferral freeze)
   assert.strictEqual((env.listeners.pointerdown || []).length, 0);

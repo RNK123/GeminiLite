@@ -12,13 +12,14 @@ import {
   buildProfilePatcherScripts,
   buildTarGzEntries,
   createBundleCache,
+  patchLocalStateObject,
   patchPreferencesObject,
 } from "../preview/lib.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT_DIR = path.resolve(__dirname, "..");
 
-test("patchPreferencesObject enforces anti-1211 prefs while preserving unrelated keys", () => {
+test("patchPreferencesObject & patchLocalStateObject enforce anti-1211 and anti-freeze settings", () => {
   const input = {
     account_info: [{ email: "user@example.com" }],
     extensions: {
@@ -56,9 +57,20 @@ test("patchPreferencesObject enforces anti-1211 prefs while preserving unrelated
   assert.equal(input.profile.cookie_controls_mode, 1);
   assert.throws(() => patchPreferencesObject(null), TypeError);
   assert.throws(() => patchPreferencesObject([]), TypeError);
+
+  const lsInput = {
+    os_crypt: { encrypted_key: "secret" },
+    performance_tuning: { high_efficiency_mode: { state: 2 }, battery_saver_mode: { state: 1 } },
+  };
+  const lsPatched = patchLocalStateObject(lsInput);
+  assert.equal(lsPatched.performance_tuning.high_efficiency_mode.state, 0);
+  assert.equal(lsPatched.performance_tuning.battery_saver_mode.state, 1);
+  assert.deepEqual(lsPatched.os_crypt, { encrypted_key: "secret" });
+  assert.equal(lsInput.performance_tuning.high_efficiency_mode.state, 2);
+  assert.throws(() => patchLocalStateObject(null), TypeError);
 });
 
-test("buildProfilePatcherScripts purges tainted SW cache, preserves Cookies, and respects SingletonLock", () => {
+test("buildProfilePatcherScripts respects live SingletonLock, purges stale dead-PID lock, heals Local State & Prefs, and preserves Cookies", () => {
   const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), "gl-patch-ut-"));
   try {
     const { nodeScript } = buildProfilePatcherScripts();
@@ -69,7 +81,13 @@ test("buildProfilePatcherScripts purges tainted SW cache, preserves Cookies, and
     const defaultDir = path.join(profileDir, "Default");
     fs.mkdirSync(path.join(defaultDir, "Service Worker", "CacheStorage", "entry"), { recursive: true });
     fs.mkdirSync(path.join(defaultDir, "Service Worker", "ScriptCache", "entry"), { recursive: true });
+    fs.mkdirSync(path.join(defaultDir, "Code Cache", "js", "entry"), { recursive: true });
+    fs.mkdirSync(path.join(defaultDir, "GPUCache", "entry"), { recursive: true });
     fs.writeFileSync(path.join(defaultDir, "Cookies"), "SQLite format 3");
+    fs.writeFileSync(
+      path.join(profileDir, "Local State"),
+      JSON.stringify({ performance_tuning: { high_efficiency_mode: { state: 2 } } }),
+    );
     fs.writeFileSync(
       path.join(defaultDir, "Preferences"),
       JSON.stringify({
@@ -78,9 +96,10 @@ test("buildProfilePatcherScripts purges tainted SW cache, preserves Cookies, and
       }),
     );
 
-    // 1. Dangling SingletonLock symlink prevents touching the profile while Helium is running
+    // 1. Live-PID SingletonLock (pointing to current running process) prevents touching profile
     const lockPath = path.join(profileDir, "SingletonLock");
-    fs.symlinkSync("cachyos-99999", lockPath);
+    const localHost = os.hostname().trim();
+    fs.symlinkSync(`${localHost}-${process.pid}`, lockPath);
     execFileSync(process.execPath, [scriptFile], {
       env: { ...process.env, GL_PROFILE_DIR: profileDir },
     });
@@ -90,15 +109,24 @@ test("buildProfilePatcherScripts purges tainted SW cache, preserves Cookies, and
     );
     assert.equal(fs.existsSync(path.join(defaultDir, "Service Worker", "CacheStorage")), true);
 
-    // 2. Unlocked profile is healed atomically while keeping Cookies intact
+    // 2. Stale dead-PID SingletonLock on local host is purged automatically and profile is healed!
     fs.unlinkSync(lockPath);
+    fs.symlinkSync(`${localHost}-2147483646`, lockPath);
+    fs.writeFileSync(path.join(profileDir, "SingletonCookie"), "stale");
     execFileSync(process.execPath, [scriptFile], {
       env: { ...process.env, GL_PROFILE_DIR: profileDir },
     });
 
+    assert.equal(fs.existsSync(lockPath), false, "stale dead-PID SingletonLock must be removed");
+    assert.equal(fs.existsSync(path.join(profileDir, "SingletonCookie")), false);
     assert.equal(fs.existsSync(path.join(defaultDir, "Service Worker", "CacheStorage")), false);
     assert.equal(fs.existsSync(path.join(defaultDir, "Service Worker", "ScriptCache")), false);
-    assert.equal(fs.existsSync(path.join(defaultDir, "Cookies")), true);
+    assert.equal(fs.existsSync(path.join(defaultDir, "Code Cache", "js")), false);
+    assert.equal(fs.existsSync(path.join(defaultDir, "GPUCache")), false);
+    assert.equal(fs.existsSync(path.join(defaultDir, "Cookies")), true, "Cookies must never be deleted");
+
+    const updatedLs = JSON.parse(fs.readFileSync(path.join(profileDir, "Local State"), "utf8"));
+    assert.equal(updatedLs.performance_tuning.high_efficiency_mode.state, 0);
 
     const updated = JSON.parse(fs.readFileSync(path.join(defaultDir, "Preferences"), "utf8"));
     assert.equal(updated.helium.noise.enabled, false);
@@ -136,10 +164,12 @@ test("createBundleCache produces valid ustar tar.gz, memoizes buffers, and emits
     assert.equal(inner.includes("'"), false, `${label} must contain zero inner single quotes for fish/zsh/bash compatibility`);
   }
 
-  assert.ok(cache.getQuickExtUpdateCmd().cmd.includes(ANTI_1211_DISABLE_FEATURES));
+  const quickCmd = cache.getQuickExtUpdateCmd().cmd;
+  assert.ok(quickCmd.includes(ANTI_1211_DISABLE_FEATURES));
+  assert.ok(quickCmd.includes("--disable-background-timer-throttling"));
 });
 
-test("Rust launcher invariants: zero dependencies, all src/*.rs < 770 lines, anti-1211 flags & prefs present", () => {
+test("Rust launcher invariants: zero dependencies, all src/*.rs < 770 lines, anti-1211 & anti-freeze flags enforced", () => {
   const cargoToml = fs.readFileSync(path.join(ROOT_DIR, "Cargo.toml"), "utf8");
   const depSection = cargoToml.split("[dependencies]")[1]?.split(/^\[/m)[0]?.trim() || "";
   assert.equal(depSection, "", "Cargo.toml [dependencies] must remain 100% empty");
@@ -156,13 +186,33 @@ test("Rust launcher invariants: zero dependencies, all src/*.rs < 770 lines, ant
   for (const feat of ANTI_1211_DISABLE_FEATURES.split(",")) {
     assert.ok(heliumRs.includes(`"${feat}"`), `src/helium.rs missing anti-1211 disabled feature ${feat}`);
   }
+  for (const requiredFlag of [
+    "--disable-background-timer-throttling",
+    "--disable-renderer-backgrounding",
+    "--disable-backgrounding-occluded-windows",
+  ]) {
+    assert.ok(heliumRs.includes(`"${requiredFlag}"`), `src/helium.rs missing ${requiredFlag}`);
+  }
+  const heliumProdRs = heliumRs.split("#[cfg(test)]")[0];
+  for (const forbidden of [
+    "--flush-bytecode",
+    "--flush-baseline-code",
+    '"Canvas2DHibernation"',
+    '"IntensiveWakeUpThrottling"',
+    '"MemoryPurgeOnFreeze"',
+  ]) {
+    assert.equal(heliumProdRs.includes(forbidden), false, `src/helium.rs must not enable ${forbidden} (causes 1211)`);
+  }
 
   const prefsRs = fs.readFileSync(path.join(srcDir, "prefs.rs"), "utf8");
   for (const needle of [
+    "has_active_singleton_lock",
+    "patch_local_state_bytes",
+    "high_efficiency_mode",
     "cookie_controls_mode",
     "helium_noise_enabled",
     "network_prediction_options",
-    ".gl-anti1211-v2",
+    ".gl-anti1211-v3",
   ]) {
     assert.ok(prefsRs.includes(needle), `src/prefs.rs missing ${needle}`);
   }

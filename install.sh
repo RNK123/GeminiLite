@@ -52,20 +52,36 @@ if pgrep -f "$PROFILE_DIR" >/dev/null 2>&1 || pgrep -f 'gemini\.google\.com/app'
     if [[ -x "$BIN_PATH" ]]; then
         "$BIN_PATH" --close >/dev/null 2>&1 || true
     fi
-    for _ in 1 2 3 4 5 6 7 8 9 10; do
+    for _ in $(seq 1 15); do
         pgrep -f "$PROFILE_DIR" >/dev/null 2>&1 || break
         sleep 0.2
     done
     if pgrep -f "$PROFILE_DIR" >/dev/null 2>&1; then
         pkill -TERM -f "$PROFILE_DIR" >/dev/null 2>&1 || true
-        sleep 0.4
+        for _ in $(seq 1 15); do
+            pgrep -f "$PROFILE_DIR" >/dev/null 2>&1 || break
+            sleep 0.2
+        done
+    fi
+    if pgrep -f "$PROFILE_DIR" >/dev/null 2>&1; then
+        pkill -KILL -f "$PROFILE_DIR" >/dev/null 2>&1 || true
+        sleep 0.2
     fi
 fi
 
-# Purge les caches Service Worker potentiellement corrompus (anti-1211) sans toucher aux Cookies Google
-if [[ -d "${PROFILE_DIR}/Default/Service Worker" ]]; then
+# Nettoie tout verrou SingletonLock orphelin laissé par un processus Helium arrêté
+if ! pgrep -f "$PROFILE_DIR" >/dev/null 2>&1; then
+    rm -f "${PROFILE_DIR}/SingletonLock" \
+          "${PROFILE_DIR}/SingletonCookie" \
+          "${PROFILE_DIR}/SingletonSocket"
+fi
+
+# Purge les caches Service Worker / V8 Code Cache potentiellement corrompus (anti-1211) sans toucher aux Cookies Google
+if [[ -d "${PROFILE_DIR}/Default" ]]; then
     rm -rf "${PROFILE_DIR}/Default/Service Worker/CacheStorage" \
-           "${PROFILE_DIR}/Default/Service Worker/ScriptCache"
+           "${PROFILE_DIR}/Default/Service Worker/ScriptCache" \
+           "${PROFILE_DIR}/Default/Code Cache/js" \
+           "${PROFILE_DIR}/Default/GPUCache"
 fi
 
 EXT_VER="$(sed -n 's/.*"version"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' extension/manifest.json | head -n1)"

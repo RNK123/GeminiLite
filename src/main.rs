@@ -154,6 +154,7 @@ fn main() {
             std::process::exit(native_host::run_native_host(&data));
         }
         Ok(CliAction::InstallNativeHost) => {
+            prefs::prepare_isolated_profile(&profile);
             native_host::install_manifests(&profile);
         }
         Ok(CliAction::Close) => {
