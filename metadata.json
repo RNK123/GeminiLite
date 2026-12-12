@@ -1,0 +1,5 @@
+{
+  "name": "GeminiLite",
+  "description": "Installateur et hub de mise à jour CachyOS pour le client natif Rust + Helium de Google Gemini.",
+  "requestFramePermissions": []
+}

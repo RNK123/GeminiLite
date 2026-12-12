@@ -43,7 +43,9 @@ install: $(TARGET)
 		install -Dm644 "extension/$$f" "$(EXTDIR)/$$f"; \
 	done
 	install -Dm644 assets/gemini-lite.svg $(ICONDIR)/gemini-lite.svg
-	install -Dm644 assets/gemini-lite.desktop $(APPDIR)/gemini-lite.desktop
+	install -d $(APPDIR)
+	sed "s|@BINDIR@|$(BINDIR)|g" assets/gemini-lite.desktop > $(APPDIR)/gemini-lite.desktop
+	chmod 644 $(APPDIR)/gemini-lite.desktop
 	"$(BINDIR)/gemini-lite" --install-native-host
 	@mkdir -p "$(HOME)/.config"
 	@if ! grep -Eq -- "^--load-extension=([^,]*,)*$(EXTDIR)(,|$$)" "$(FLAGS_CONF)" 2>/dev/null; then \

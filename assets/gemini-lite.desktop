@@ -4,7 +4,7 @@ Version=1.0
 Name=GeminiLite
 GenericName=Client Google Gemini
 Comment=Client dédié ultra-rapide pour Google Gemini (Rust + Helium)
-Exec=/home/eren/.local/bin/gemini-lite
+Exec=@BINDIR@/gemini-lite
 Icon=gemini-lite
 Terminal=false
 Categories=Network;Chat;
@@ -14,16 +14,16 @@ Actions=Toggle;NewChat;SharedProfile;Close;
 
 [Desktop Action Toggle]
 Name=Afficher / Masquer
-Exec=/home/eren/.local/bin/gemini-lite --toggle
+Exec=@BINDIR@/gemini-lite --toggle
 
 [Desktop Action NewChat]
 Name=Nouvelle conversation
-Exec=/home/eren/.local/bin/gemini-lite --new-chat
+Exec=@BINDIR@/gemini-lite --new-chat
 
 [Desktop Action SharedProfile]
 Name=Ouvrir avec le profil Helium partagé
-Exec=/home/eren/.local/bin/gemini-lite --shared-profile
+Exec=@BINDIR@/gemini-lite --shared-profile
 
 [Desktop Action Close]
 Name=Fermer Gemini
-Exec=/home/eren/.local/bin/gemini-lite --close
+Exec=@BINDIR@/gemini-lite --close

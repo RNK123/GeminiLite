@@ -1,0 +1,12 @@
+{
+  "name": "gemini-lite",
+  "version": "3.0.0",
+  "private": true,
+  "scripts": {
+    "dev": "node preview/server.mjs",
+    "start": "node preview/server.mjs",
+    "build": "node --check preview/server.mjs && node tests/extension.test.js",
+    "lint": "node --check preview/server.mjs && node tests/extension.test.js",
+    "test": "node tests/extension.test.js"
+  }
+}

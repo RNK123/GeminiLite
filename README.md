@@ -15,15 +15,17 @@ Client dédié ultra-léger et réactif pour **Google Gemini** (`https://gemini.
   - `rules.json` + `perf.js` : 20 règles DNR (18 domaines consolidés dans une table `requestDomains` + 19 filtres de chemin, dont `support.google.com/inapp/`, sans doublon) + court-circuitage MAIN-world avec fast-paths O(1) sur les origines Gemini/gstatic/fonts/avatars (`Clearcut` 24 h sleeper incluant `www.google.com/log`, `fetch` 204 `null`-body conforme WHATWG, `XHR` durci avec `origAbort`/`responseURL`/`responseType` et `TextEncoder` mis en cache, `clienttracing-pa`, `scone-pa`, `jserror`, bridge `primes-tracing` des islands, `PerformanceObserver`/`ReportingObserver`, fast-path JS `prefers-reduced-motion: reduce` sans perturber la requête nue Angular Material, déclenchement instantané du bouton sidebar dès `pointerdown` sans double-toggle tout en préservant l'animation native chorégraphiée `300 ms`, `preconnect` aligné CORS/no-cors vers `gemini/www/fonts.gstatic.com`), sans toucher aux endpoints critiques ni au probe de connectivité `www.gstatic.com/generate_204`.
   - `clean.css` + `clean.js` : interface épurée sans FOUC (dont menu Paramètres, barre latérale épurée et contraste `.glass-menu` 100 % opaque en Dark & Light), **0 règle** dans `universal_rules_` Blink, suppression des flous GPU (`input-gradient`, `perlin-bg`, `backdrop-filter`) et transitions layout (`transition-duration: 1ms` partout où `transitionend`/`animationend` est écouté), animation native chorégraphiée `300 ms` de la barre latérale intacte (gel DOM `340 ms` pendant la transition), classification d'ancêtres mémoïsée par batch + skip direct du scroller chat/turns et des tooltips overlay (**0 `MutationRecord`** texte pendant le streaming de tokens et la frappe), protection des routes `/app/`, `/notebook/`, `/project/`, `/gem/` et des projets nommés `Activité`/`Code`/`Images`, `Ctrl+Shift+U` bascule l'interface brute/épurée à tout moment.
 
-## Compilation et installation
+## Installation et mise à jour (CachyOS / Arch)
+
+Une seule commande suffit pour installer (prérequis + compilation + raccourci) ou mettre à jour une installation existante :
 
 ```bash
-make
-make test
-make install
+./install.sh
 ```
 
-`make install` installe le binaire (`~/.local/bin/gemini-lite`), l'extension (`~/.local/share/gemini-lite/extension`), l'icône, l'entrée `.desktop` et configure `~/.config/helium-browser-flags.conf` de manière idempotente.
+Pour désinstaller : `./install.sh --uninstall` (ou `make uninstall`).
+
+`./install.sh` (via `make install`) installe le binaire (`~/.local/bin/gemini-lite`), l'extension (`~/.local/share/gemini-lite/extension`), l'icône, l'entrée `.desktop` (avec votre `$HOME`) et configure `~/.config/helium-browser-flags.conf` de manière idempotente.
 
 ## Commandes CLI
 
@@ -38,4 +40,4 @@ make install
 
 ## Raccourci global KDE Plasma
 
-Dans **Configuration du système → Raccourcis → Ajouter une commande**, ajoutez `/home/eren/.local/bin/gemini-lite --toggle` et associez-le par exemple à `Meta+G`.
+Dans **Configuration du système → Raccourcis → Ajouter une commande**, ajoutez `~/.local/bin/gemini-lite --toggle` et associez-le par exemple à `Meta+G`.
