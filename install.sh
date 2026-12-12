@@ -42,19 +42,28 @@ if [[ ! -x /opt/helium-browser-bin/helium ]] && ! command -v helium-browser >/de
     fi
 fi
 
-# Ferme proprement une instance existante avant mise à jour
+# Ferme proprement toute instance GeminiLite existante (y compris processus isolé en arrière-plan)
 BIN_PATH="${HOME}/.local/bin/gemini-lite"
+PROFILE_DIR="${HOME}/.local/share/gemini-lite/profile"
 WAS_RUNNING=0
-if [[ -x "$BIN_PATH" ]]; then
-    if pgrep -f 'gemini\.google\.com/app' >/dev/null 2>&1; then
-        WAS_RUNNING=1
-        echo "==> Fermeture de l'instance GeminiLite en cours..."
+if pgrep -f "$PROFILE_DIR" >/dev/null 2>&1 || pgrep -f 'gemini\.google\.com/app' >/dev/null 2>&1; then
+    WAS_RUNNING=1
+    echo "==> Fermeture de l'instance GeminiLite en cours..."
+    if [[ -x "$BIN_PATH" ]]; then
         "$BIN_PATH" --close >/dev/null 2>&1 || true
-        sleep 0.3
+    fi
+    for _ in 1 2 3 4 5 6 7 8 9 10; do
+        pgrep -f "$PROFILE_DIR" >/dev/null 2>&1 || break
+        sleep 0.2
+    done
+    if pgrep -f "$PROFILE_DIR" >/dev/null 2>&1; then
+        pkill -TERM -f "$PROFILE_DIR" >/dev/null 2>&1 || true
+        sleep 0.4
     fi
 fi
 
-echo "==> Compilation et installation de GeminiLite..."
+EXT_VER="$(sed -n 's/.*"version"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' extension/manifest.json | head -n1)"
+echo "==> Compilation et installation de GeminiLite (extension v${EXT_VER:-?})..."
 make install
 
 case ":${PATH}:" in
@@ -64,7 +73,7 @@ case ":${PATH}:" in
         ;;
 esac
 
-echo "==> GeminiLite est installé et prêt !"
+echo "==> GeminiLite (extension v${EXT_VER:-?}) est installé et prêt !"
 
 if [[ "${1:-}" == "--launch" ]] || (( WAS_RUNNING == 1 )); then
     echo "==> Relance de GeminiLite..."

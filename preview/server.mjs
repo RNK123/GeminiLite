@@ -103,13 +103,23 @@ function readVersion() {
   }
 }
 
+function readExtVersion() {
+  try {
+    const manifest = JSON.parse(fs.readFileSync(path.join(ROOT_DIR, "extension", "manifest.json"), "utf8"));
+    return manifest.version || "3.7.1";
+  } catch {
+    return "3.7.1";
+  }
+}
+
 function renderHtml() {
   const version = readVersion();
+  const extVersion = readExtVersion();
   const files = collectBundleFiles();
   const extCount = files.filter((f) => f.rel.startsWith("extension/")).length;
   const srcCount = files.filter((f) => f.rel.startsWith("src/")).length;
   const runCmd =
-    'bash "$(ls ~/Downloads/geminilite-install.sh ~/Téléchargements/geminilite-install.sh 2>/dev/null | head -n1)"';
+    'bash "$(ls -t ~/Downloads/geminilite-install*.sh ~/Téléchargements/geminilite-install*.sh 2>/dev/null | head -n1)"';
 
   const fileListHtml = files
     .map(
@@ -335,7 +345,7 @@ function renderHtml() {
           <p class="sub">Installateur &amp; mise à jour CachyOS (Rust + Helium)</p>
         </div>
       </div>
-      <span class="ver">v${version}</span>
+      <span class="ver">v${version} · ext ${extVersion}</span>
     </header>
 
     <section class="card">
