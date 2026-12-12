@@ -226,7 +226,29 @@ function createPerfEnv(rawAtBoot = false) {
   };
   const origBeacon = () => true;
   const origFetch = () => Promise.resolve({ status: 200 });
-  const origMatchMedia = (q) => ({ matches: false, media: q });
+  const evalMedia = (q) => {
+    const s = String(q).trim();
+    if (s.startsWith("not ")) return !evalMedia(s.slice(4));
+    if (s.includes(",")) return s.split(",").some((part) => evalMedia(part));
+    if (s.includes(" and ")) return s.split(" and ").every((part) => evalMedia(part));
+    if (s === "all") return true;
+    if (s.includes("display-mode: standalone") || s.includes("display-mode: minimal-ui")) return true;
+    if (s.includes("display-mode: browser")) return false;
+    if (s.includes("min-width: 0px")) return true;
+    if (s.includes("min-width: 1000000px")) return false;
+    if (s.includes("prefers-color-scheme: dark")) return true;
+    return false;
+  };
+  class FakeMQL {
+    constructor(q) {
+      this.media = String(q);
+      this._matches = evalMedia(q);
+      this.listeners = [];
+    }
+    get matches() { return this._matches; }
+    addEventListener(ev, fn) { this.listeners.push({ ev, fn }); }
+  }
+  const origMatchMedia = (q) => new FakeMQL(q);
   const origOpen = () => ({ mockWindow: true });
 
   class FakeXHR {
@@ -272,6 +294,7 @@ function createPerfEnv(rawAtBoot = false) {
     PerformanceObserver: FakePO,
     ReportingObserver: FakeRO,
     performance: perfObj,
+    Set,
     Symbol,
     Object,
   };
@@ -283,6 +306,7 @@ function createPerfEnv(rawAtBoot = false) {
   return {
     sandbox,
     docEl,
+    FakeMQL,
     originals: {
       origBeacon,
       origFetch,
@@ -297,9 +321,9 @@ function createPerfEnv(rawAtBoot = false) {
   };
 }
 
-test("perf.js: preserves all MAIN-world native APIs untouched for WAA/BotGuard (anti-1211)", () => {
+test("perf.js: preserves native APIs and spoofs only display-mode to browser in --app= mode (anti-1211)", () => {
   const env = createPerfEnv(false);
-  const { sandbox, docEl, originals } = env;
+  const { sandbox, docEl, FakeMQL, originals } = env;
 
   assert(!docEl.classList.contains("gl-raw-ui"));
   assert.strictEqual(sandbox.fetch, originals.origFetch, "window.fetch must stay native");
@@ -315,8 +339,28 @@ test("perf.js: preserves all MAIN-world native APIs untouched for WAA/BotGuard (
   assert.strictEqual(sandbox.ReportingObserver, originals.FakeRO, "ReportingObserver must stay native");
   assert.strictEqual(sandbox.performance.bufferSizes.length, 0, "ResourceTiming buffer must not be wiped");
   assert.strictEqual(sandbox.performance.cleared, 0, "ResourceTimings must not be cleared");
-  assert.strictEqual(sandbox.matchMedia, originals.origMatchMedia, "window.matchMedia must stay native");
   assert.strictEqual(sandbox.open, originals.origOpen, "window.open must stay native");
+
+  // display-mode queries must report browser mode (never standalone/minimal-ui) while preserving genuine MediaQueryList
+  const standaloneMql = sandbox.matchMedia("(display-mode: standalone)");
+  assert(standaloneMql instanceof FakeMQL, "must return genuine MediaQueryList instance");
+  assert.strictEqual(standaloneMql.media, "(display-mode: standalone)");
+  assert.strictEqual(standaloneMql.matches, false, "display-mode: standalone must be false");
+  standaloneMql.addEventListener("change", () => {});
+  assert.strictEqual(standaloneMql.listeners.length, 1, "MediaQueryList methods must keep native brand");
+
+  assert.strictEqual(sandbox.matchMedia("(display-mode: minimal-ui)").matches, false);
+  assert.strictEqual(sandbox.matchMedia("(display-mode: window-controls-overlay)").matches, false);
+  assert.strictEqual(sandbox.matchMedia("(display-mode: standalone), (display-mode: minimal-ui)").matches, false);
+  assert.strictEqual(sandbox.matchMedia("not all and (display-mode: standalone)").matches, true);
+  assert.strictEqual(sandbox.matchMedia("(display-mode: browser)").matches, true);
+  assert.strictEqual(sandbox.matchMedia("(display-mode: browser) and (prefers-color-scheme: dark)").matches, true);
+
+  // Unrelated media queries pass through completely untouched
+  const darkMql = sandbox.matchMedia("(prefers-color-scheme: dark)");
+  assert(darkMql instanceof FakeMQL);
+  assert.strictEqual(darkMql.matches, true);
+  assert.strictEqual(Object.prototype.hasOwnProperty.call(darkMql, "matches"), false, "non-display-mode MQL must stay untouched");
 
   const sym = Symbol.for("primes-tracing");
   const bridge = { ok: 1 };
@@ -329,16 +373,19 @@ test("perf.js: syncs gl-raw-ui at boot on gemini.google.com and is a no-op elsew
   assert(rawEnv.docEl.classList.contains("gl-raw-ui"), "gl-raw-ui must be synced at document_start");
 
   let added = false;
+  const origOtherMM = () => ({ matches: true });
   const otherSandbox = {
     location: { hostname: "example.com", href: "https://example.com/" },
     localStorage: { getItem: () => "1" },
     document: { documentElement: { classList: { add: () => { added = true; } } } },
+    matchMedia: origOtherMM,
   };
   otherSandbox.window = otherSandbox;
   otherSandbox.globalThis = otherSandbox;
   vm.createContext(otherSandbox);
   vm.runInContext(readExt("perf.js"), otherSandbox);
   assert.strictEqual(added, false, "perf.js must be a complete no-op off gemini.google.com");
+  assert.strictEqual(otherSandbox.matchMedia, origOtherMM, "matchMedia must stay untouched off gemini.google.com");
 });
 
 // ============================================================================

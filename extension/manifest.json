@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "GeminiLite Clean UI",
-  "version": "3.7.1",
+  "version": "3.7.2",
   "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAu7DpN8Lw7JHOn2PcLEGcMGS0fxDZ9l3oIFI0cXaw3XzcvsXRHWAFWj+XhHmNBc1+/bs3LZlGhCLtCalCSf75lkp00o7Rat5OzhU//j/hOW6te40LuTS2TnWi/gIy8jqetyoW/yp9ZfSHakY/XYk69SIdWFxbfskf67qpPGBanHU+L0KTmZ+JpM1U1ZzjxdkGwEkQfFVRmWFh1cbjV3gvmIgIHBzR+soVeU7nz/Yf4p++5o5vJeqfgYapUDhvcXKuKmvuqIh4IQIgQV4vXJZIh1aT5Ri+yhJICyrOs+4qULpniTAxjixV8FZm/C902InLaiIJtKi8DYmTv7U1RLZzkQIDAQAB",
   "description": "Interface ultra-épurée, anti-trackers et optimisée pour Google Gemini",
   "permissions": ["declarativeNetRequest", "nativeMessaging", "tabs"],
