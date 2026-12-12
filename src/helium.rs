@@ -93,14 +93,20 @@ const ISOLATED_COLD_START_FLAGS: &[&str] = &[
     "--disable-breakpad",
 ];
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LaunchMode {
+    pub isolated: bool,
+    pub app_mode: bool,
+}
+
 pub fn launch(
-    isolated: bool,
+    mode: LaunchMode,
     ext_dir: &Path,
     profile_dir: &Path,
     portal_theme: Option<PortalTheme>,
 ) {
     let host_bin = crate::native_host::resolve_host_binary();
-    if isolated {
+    if mode.isolated {
         let _ = fs::create_dir_all(profile_dir);
         prefs::prepare_isolated_profile(profile_dir);
         let _ = crate::native_host::ensure_manifest(profile_dir, &host_bin);
@@ -112,7 +118,7 @@ pub fn launch(
     }
     let wayland_active = is_wayland_session();
     let has_vulkan_icd = has_hardware_vulkan_icd();
-    let effective_portal_theme = if isolated && wayland_active {
+    let effective_portal_theme = if mode.isolated && wayland_active {
         portal_theme.unwrap_or_else(dbus::query_portal_theme_oneshot)
     } else {
         PortalTheme::Unavailable
@@ -123,7 +129,7 @@ pub fn launch(
     if Path::new(HELIUM_BIN).is_file() {
         let config_flags = load_system_and_user_flags();
         let args = build_direct_args(
-            isolated,
+            mode,
             config_flags,
             ext_dir,
             profile_dir,
@@ -148,9 +154,9 @@ pub fn launch(
     }
 
     // Fallback (only reached if direct exec failed or binary is missing).
-    let fallback_args = if isolated {
+    let fallback_args = if mode.isolated {
         build_direct_args(
-            true,
+            mode,
             Vec::new(),
             ext_dir,
             profile_dir,
@@ -158,8 +164,10 @@ pub fn launch(
             effective_portal_theme,
             has_vulkan_icd,
         )
-    } else {
+    } else if mode.app_mode {
         vec![format!("--app={GEMINI_URL}")]
+    } else {
+        vec!["--class=gemini-lite".to_string(), GEMINI_URL.to_string()]
     };
     for bin in ["helium-browser", HELIUM_WRAPPER] {
         last_err = Some(
@@ -377,7 +385,7 @@ impl FlagMerger {
         }
     }
 
-    fn finish(mut self, app_url: &str) -> Vec<String> {
+    fn finish(mut self, app_url: &str, app_mode: bool) -> Vec<String> {
         if !self.enable_features.is_empty() {
             self.other.push(format!(
                 "--enable-features={}",
@@ -390,7 +398,14 @@ impl FlagMerger {
                 self.disable_features.join(",")
             ));
         }
-        self.other.push(format!("--app={app_url}"));
+        if app_mode {
+            self.other.push(format!("--app={app_url}"));
+        } else {
+            if !self.has_prefix("--class=") {
+                self.push_unique("--class=gemini-lite");
+            }
+            self.other.push(app_url.to_string());
+        }
         self.other
     }
 }
@@ -413,12 +428,13 @@ fn single_value_prefix(flag: &str) -> Option<&'static str> {
         "--gpu-rasterization-msaa-sample-count=",
         "--num-raster-threads=",
         "--js-flags=",
+        "--class=",
     ];
     PREFIXES.iter().copied().find(|p| flag.starts_with(p))
 }
 
 fn build_direct_args(
-    isolated: bool,
+    mode: LaunchMode,
     config_flags: Vec<String>,
     ext_dir: &Path,
     profile_dir: &Path,
@@ -473,7 +489,7 @@ fn build_direct_args(
     merger.push_unique("--enable-gpu-rasterization");
     merger.push_unique("--enable-zero-copy");
 
-    if isolated {
+    if mode.isolated {
         merger.other.retain(|f| f != "--disable-extensions");
         merger.set_or_replace_prefix(
             "--user-data-dir=",
@@ -532,7 +548,7 @@ fn build_direct_args(
         }
     }
 
-    merger.finish(GEMINI_URL)
+    merger.finish(GEMINI_URL, mode.app_mode)
 }
 
 #[cfg(test)]
@@ -563,6 +579,15 @@ mod tests {
         );
     }
 
+    const ISO_APP: LaunchMode = LaunchMode {
+        isolated: true,
+        app_mode: true,
+    };
+    const SHARED_APP: LaunchMode = LaunchMode {
+        isolated: false,
+        app_mode: true,
+    };
+
     #[test]
     fn test_build_direct_args_isolated_wayland_and_persistent_cache() {
         let conf_flags = vec![
@@ -577,7 +602,7 @@ mod tests {
         let ext = Path::new("/home/eren/.local/share/gemini-lite/extension");
         let prof = Path::new("/home/eren/.local/share/gemini-lite/profile");
 
-        let args = build_direct_args(true, conf_flags, ext, prof, true, PortalTheme::Dark, true);
+        let args = build_direct_args(ISO_APP, conf_flags, ext, prof, true, PortalTheme::Dark, true);
 
         assert_eq!(
             args.iter()
@@ -664,24 +689,41 @@ mod tests {
     }
 
     #[test]
+    fn test_window_mode_omits_app_flag_and_sets_class() {
+        let ext = Path::new("/home/eren/.local/share/gemini-lite/extension");
+        let prof = Path::new("/home/eren/.local/share/gemini-lite/profile");
+        let mode = LaunchMode {
+            isolated: true,
+            app_mode: false,
+        };
+        let args = build_direct_args(mode, vec![], ext, prof, true, PortalTheme::Dark, true);
+        assert!(!args.iter().any(|a| a.starts_with("--app=")));
+        assert!(args.contains(&"--class=gemini-lite".to_string()));
+        assert_eq!(
+            args.last().map(String::as_str),
+            Some("https://gemini.google.com/app")
+        );
+    }
+
+    #[test]
     fn test_portal_theme_and_toolkit_overrides() {
         let ext = Path::new("/home/eren/.local/share/gemini-lite/extension");
         let prof = Path::new("/home/eren/.local/share/gemini-lite/profile");
 
-        let light = build_direct_args(true, vec![], ext, prof, true, PortalTheme::Light, false);
+        let light = build_direct_args(ISO_APP, vec![], ext, prof, true, PortalTheme::Light, false);
         assert!(light.contains(&"--ui-toolkit=fallback".to_string()));
         assert!(light.contains(&"--enable-wayland-ime".to_string()));
         assert!(!light.iter().any(|a| a == "--force-dark-mode"));
         assert!(!light.iter().any(|a| a == "--use-angle=vulkan"));
 
         let unavailable =
-            build_direct_args(true, vec![], ext, prof, true, PortalTheme::Unavailable, false);
+            build_direct_args(ISO_APP, vec![], ext, prof, true, PortalTheme::Unavailable, false);
         assert!(!unavailable.iter().any(|a| a == "--ui-toolkit=fallback"));
         assert!(!unavailable.iter().any(|a| a == "--enable-wayland-ime"));
         assert!(!unavailable.iter().any(|a| a == "--force-dark-mode"));
 
         let user_gtk = build_direct_args(
-            true,
+            ISO_APP,
             vec!["--ui-toolkit=gtk".to_string()],
             ext,
             prof,
@@ -694,7 +736,7 @@ mod tests {
         assert!(!user_gtk.iter().any(|a| a == "--force-dark-mode"));
 
         let user_gtk4 = build_direct_args(
-            true,
+            ISO_APP,
             vec!["--gtk-version=4".to_string()],
             ext,
             prof,
@@ -717,7 +759,7 @@ mod tests {
             "--ozone-platform-hint=auto".to_string(),
             "--ozone-platform=x11".to_string(),
         ];
-        let args = build_direct_args(true, conf, ext, prof, true, PortalTheme::Dark, true);
+        let args = build_direct_args(ISO_APP, conf, ext, prof, true, PortalTheme::Dark, true);
         assert!(args.contains(&"--disk-cache-dir=/custom/cache".to_string()));
         assert!(args.contains(&"--disk-cache-size=536870912".to_string()));
         assert_eq!(
@@ -738,7 +780,8 @@ mod tests {
         assert!(enabled.contains("DefaultANGLEVulkan"));
         assert!(enabled.contains("VulkanFromANGLE"));
 
-        let args_no_wl = build_direct_args(true, vec![], ext, prof, false, PortalTheme::Dark, true);
+        let args_no_wl =
+            build_direct_args(ISO_APP, vec![], ext, prof, false, PortalTheme::Dark, true);
         assert!(args_no_wl.contains(&"--ozone-platform-hint=auto".to_string()));
         assert!(!args_no_wl.iter().any(|a| a == "--ui-toolkit=fallback"));
         assert!(
@@ -759,7 +802,15 @@ mod tests {
         let ext = Path::new("/home/eren/.local/share/gemini-lite/extension");
         let prof = Path::new("/home/eren/.local/share/gemini-lite/profile");
 
-        let args = build_direct_args(false, conf_flags, ext, prof, true, PortalTheme::Dark, false);
+        let args = build_direct_args(
+            SHARED_APP,
+            conf_flags,
+            ext,
+            prof,
+            true,
+            PortalTheme::Dark,
+            false,
+        );
 
         assert!(!args.iter().any(|a| a.starts_with("--user-data-dir=")));
         assert!(
@@ -787,7 +838,7 @@ mod tests {
         );
 
         let shared_wl = build_direct_args(
-            false,
+            SHARED_APP,
             vec!["--enable-features=Vulkan,DefaultANGLEVulkan,VulkanFromANGLE".to_string()],
             ext,
             prof,
@@ -809,7 +860,7 @@ mod tests {
             "--js-flags=--max-semi-space-size=8".to_string(),
             "--disable-features=V8MemoryReducerDelay".to_string(),
         ];
-        let args = build_direct_args(true, conf, ext, prof, true, PortalTheme::Dark, true);
+        let args = build_direct_args(ISO_APP, conf, ext, prof, true, PortalTheme::Dark, true);
         assert!(args.contains(&"--use-angle=gl-egl".to_string()));
         assert!(!args.iter().any(|a| a == "--use-angle=vulkan"));
         assert!(args.contains(&"--force-gpu-mem-available-mb=256".to_string()));

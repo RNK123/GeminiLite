@@ -273,6 +273,10 @@ function createPerfEnv(rawAtBoot = false) {
 
   class FakePO { static get supportedEntryTypes() { return ["paint", "resource"]; } }
   class FakeRO {}
+  class FakeBarProp {
+    constructor(visible) { this._v = visible; }
+    get visible() { return this._v; }
+  }
 
   const perfObj = {
     bufferSizes: [],
@@ -293,6 +297,12 @@ function createPerfEnv(rawAtBoot = false) {
     HTMLImageElement: FakeImg,
     PerformanceObserver: FakePO,
     ReportingObserver: FakeRO,
+    BarProp: FakeBarProp,
+    locationbar: new FakeBarProp(false),
+    menubar: new FakeBarProp(false),
+    personalbar: new FakeBarProp(false),
+    statusbar: new FakeBarProp(false),
+    toolbar: new FakeBarProp(false),
     performance: perfObj,
     Set,
     Symbol,
@@ -307,6 +317,7 @@ function createPerfEnv(rawAtBoot = false) {
     sandbox,
     docEl,
     FakeMQL,
+    FakeBarProp,
     originals: {
       origBeacon,
       origFetch,
@@ -321,9 +332,9 @@ function createPerfEnv(rawAtBoot = false) {
   };
 }
 
-test("perf.js: preserves native APIs and spoofs only display-mode to browser in --app= mode (anti-1211)", () => {
+test("perf.js: preserves native APIs and spoofs display-mode + BarProp in --app= mode (anti-1211)", () => {
   const env = createPerfEnv(false);
-  const { sandbox, docEl, FakeMQL, originals } = env;
+  const { sandbox, docEl, FakeMQL, FakeBarProp, originals } = env;
 
   assert(!docEl.classList.contains("gl-raw-ui"));
   assert.strictEqual(sandbox.fetch, originals.origFetch, "window.fetch must stay native");
@@ -340,6 +351,12 @@ test("perf.js: preserves native APIs and spoofs only display-mode to browser in 
   assert.strictEqual(sandbox.performance.bufferSizes.length, 0, "ResourceTiming buffer must not be wiped");
   assert.strictEqual(sandbox.performance.cleared, 0, "ResourceTimings must not be cleared");
   assert.strictEqual(sandbox.open, originals.origOpen, "window.open must stay native");
+
+  // BarProp.visible must report true (normal browser tab) while keeping BarProp prototype intact
+  for (const name of ["locationbar", "menubar", "personalbar", "statusbar", "toolbar"]) {
+    assert(sandbox[name] instanceof FakeBarProp, `${name} must remain a BarProp instance`);
+    assert.strictEqual(sandbox[name].visible, true, `${name}.visible must report true`);
+  }
 
   // display-mode queries must report browser mode (never standalone/minimal-ui) while preserving genuine MediaQueryList
   const standaloneMql = sandbox.matchMedia("(display-mode: standalone)");
@@ -374,11 +391,13 @@ test("perf.js: syncs gl-raw-ui at boot on gemini.google.com and is a no-op elsew
 
   let added = false;
   const origOtherMM = () => ({ matches: true });
+  const otherBar = { visible: false };
   const otherSandbox = {
     location: { hostname: "example.com", href: "https://example.com/" },
     localStorage: { getItem: () => "1" },
     document: { documentElement: { classList: { add: () => { added = true; } } } },
     matchMedia: origOtherMM,
+    locationbar: otherBar,
   };
   otherSandbox.window = otherSandbox;
   otherSandbox.globalThis = otherSandbox;
@@ -386,6 +405,7 @@ test("perf.js: syncs gl-raw-ui at boot on gemini.google.com and is a no-op elsew
   vm.runInContext(readExt("perf.js"), otherSandbox);
   assert.strictEqual(added, false, "perf.js must be a complete no-op off gemini.google.com");
   assert.strictEqual(otherSandbox.matchMedia, origOtherMM, "matchMedia must stay untouched off gemini.google.com");
+  assert.strictEqual(otherSandbox.locationbar.visible, false, "BarProp must stay untouched off gemini.google.com");
 });
 
 // ============================================================================

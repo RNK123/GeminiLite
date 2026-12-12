@@ -21,9 +21,9 @@
   } catch (_) {}
 
   // Workaround for Gemini error (1211) in Chromium --app= / standalone PWA windows:
-  // Gemini behaves normally in standard browser tabs (display-mode: browser), but
-  // fails with (1211) when it detects standalone/minimal-ui app mode. Spoof only
-  // display-mode media queries while leaving all other matchMedia queries untouched.
+  // Normalize the two DOM/JS signals that distinguish TYPE_APP from a normal tab:
+  // 1. display-mode media queries -> browser (never standalone / minimal-ui)
+  // 2. BarProp.visible (locationbar/toolbar/menubar/personalbar/statusbar) -> true
   const DISPLAY_MODE_RE = /\bdisplay-mode\s*:\s*([a-z-]+)/gi;
   const NON_BROWSER_MODES = new Set([
     "standalone",
@@ -69,4 +69,36 @@
       return mql;
     };
   }
+
+  // Normalize BarProp.visible to true (in Chromium --app= windows, locationbar/toolbar/menubar
+  // report visible === false whereas normal browser tabs report visible === true).
+  const BAR_PROPS = ["locationbar", "menubar", "personalbar", "statusbar", "toolbar"];
+  try {
+    const bp = typeof window.BarProp === "function" ? window.BarProp.prototype : null;
+    const desc = bp ? Object.getOwnPropertyDescriptor(bp, "visible") : null;
+    if (bp && (!desc || desc.configurable)) {
+      Object.defineProperty(bp, "visible", {
+        configurable: true,
+        enumerable: true,
+        get() {
+          return true;
+        },
+      });
+    } else {
+      for (let i = 0; i < BAR_PROPS.length; i++) {
+        const bar = window[BAR_PROPS[i]];
+        if (bar && typeof bar === "object" && bar.visible === false) {
+          try {
+            Object.defineProperty(bar, "visible", {
+              configurable: true,
+              enumerable: true,
+              get() {
+                return true;
+              },
+            });
+          } catch (_) {}
+        }
+      }
+    }
+  } catch (_) {}
 })();

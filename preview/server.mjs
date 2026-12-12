@@ -11,7 +11,7 @@ const PORT = Number(process.env.PORT || 3000);
 const HOST = "0.0.0.0";
 
 const BUNDLE_ROOT_FILES = ["Cargo.toml", "Makefile", "install.sh", "README.md"];
-const BUNDLE_DIRS = ["src", "extension", "assets", "tests"];
+const BUNDLE_DIRS = ["src", "extension", "assets", "tests", "scripts"];
 
 function collectBundleFiles(onlyDirs = null) {
   const files = [];
@@ -103,6 +103,13 @@ function buildQuickExtUpdateCmd() {
   return `bash -c 'set -e; T=$(mktemp -d); trap "rm -rf \\"$T\\"" EXIT; printf "%s" "${b64}" | base64 -d | tar -xzf - -C "$T"; "$HOME/.local/bin/gemini-lite" --close 2>/dev/null || true; pkill -TERM -f "$HOME/.local/share/gemini-lite/profile" 2>/dev/null || true; sleep 0.5; rm -rf "$HOME/.local/share/gemini-lite/extension"; mv "$T/extension" "$HOME/.local/share/gemini-lite/extension"; echo "==> Extension GeminiLite mise a jour -> v${ver}"; nohup "$HOME/.local/bin/gemini-lite" >/dev/null 2>&1 &'`;
 }
 
+function buildDebug1211Cmd() {
+  const scriptPath = path.join(ROOT_DIR, "scripts", "debug-1211.mjs");
+  const gzB64 = zlib.gzipSync(fs.readFileSync(scriptPath), { level: 9 }).toString("base64");
+  // Single-quoted bash -c payload (zero inner single quotes) so it works identically in fish, zsh, and bash.
+  return `bash -c 'set -e; T=$(mktemp -d); trap "rm -rf \\"$T\\"" EXIT; printf "%s" "${gzB64}" | base64 -d | gzip -dc > "$T/debug-1211.mjs"; node "$T/debug-1211.mjs"'`;
+}
+
 function readVersion() {
   try {
     const cargo = fs.readFileSync(path.join(ROOT_DIR, "Cargo.toml"), "utf8");
@@ -116,9 +123,9 @@ function readVersion() {
 function readExtVersion() {
   try {
     const manifest = JSON.parse(fs.readFileSync(path.join(ROOT_DIR, "extension", "manifest.json"), "utf8"));
-    return manifest.version || "3.7.2";
+    return manifest.version || "3.7.3";
   } catch {
-    return "3.7.2";
+    return "3.7.3";
   }
 }
 
@@ -428,6 +435,21 @@ function renderHtml() {
     </section>
 
     <section class="card">
+      <h2>Diagnostic réseau (1211) en 1 clic</h2>
+      <p>
+        Si l'erreur <code>(1211)</code> apparaît encore après la mise à jour <strong>ext ${escapeHtml(extVersion)}</strong>,
+        lance ce diagnostic dans ton terminal, envoie <code>test</code> dans Gemini puis ferme la fenêtre pour obtenir un rapport anonymisé.
+      </p>
+      <div class="step">
+        <div class="step-head">
+          <span class="step-title">Capturer les cookies bloqués et la réponse StreamGenerate</span>
+          <button class="btn" id="debug-1211-btn" type="button">Copier le diagnostic (1211)</button>
+        </div>
+        <div class="hint" id="debug-1211-status">Compatible fish, zsh et bash. Aucune valeur de cookie ni donnée personnelle n'est affichée.</div>
+      </div>
+    </section>
+
+    <section class="card">
       <details>
         <summary>Installation complète / mise à jour du binaire Rust (geminilite-install.sh)</summary>
         <p>À utiliser seulement lors d'une première installation ou quand le lanceur Rust a été modifié.</p>
@@ -526,6 +548,34 @@ function renderHtml() {
       }
     });
 
+    const debugBtn = document.getElementById("debug-1211-btn");
+    const debugStatus = document.getElementById("debug-1211-status");
+    debugBtn.addEventListener("click", async () => {
+      debugBtn.disabled = true;
+      debugBtn.textContent = "Préparation...";
+      try {
+        const res = await fetch("/api/debug-1211-cmd", { cache: "no-store" });
+        const data = await res.json();
+        const ok = await copyText(data.cmd);
+        if (ok) {
+          debugBtn.textContent = "Copié ! Colle dans ton terminal";
+          debugStatus.textContent = "Diagnostic copié. Colle-le dans ton terminal, envoie \\"test\\" dans Gemini, puis ferme la fenêtre.";
+          debugStatus.className = "hint ok";
+        } else {
+          debugBtn.textContent = "Échec copie";
+          debugStatus.textContent = "Copie bloquée par le navigateur.";
+          debugStatus.className = "hint err";
+        }
+      } catch (err) {
+        debugBtn.textContent = "Erreur";
+        debugStatus.textContent = String(err);
+        debugStatus.className = "hint err";
+      } finally {
+        debugBtn.disabled = false;
+        setTimeout(() => { debugBtn.textContent = "Copier le diagnostic (1211)"; }, 3000);
+      }
+    });
+
     const copyBtn = document.getElementById("copy-btn");
     const runCmd = document.getElementById("run-cmd").textContent;
     copyBtn.addEventListener("click", async () => {
@@ -583,6 +633,12 @@ const server = http.createServer((req, res) => {
   if (url.pathname === "/api/ext-update-cmd" && req.method === "GET") {
     res.writeHead(200, { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" });
     res.end(JSON.stringify({ extVersion: readExtVersion(), cmd: buildQuickExtUpdateCmd() }));
+    return;
+  }
+
+  if (url.pathname === "/api/debug-1211-cmd" && req.method === "GET") {
+    res.writeHead(200, { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" });
+    res.end(JSON.stringify({ extVersion: readExtVersion(), cmd: buildDebug1211Cmd() }));
     return;
   }
 

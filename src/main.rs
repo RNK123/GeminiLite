@@ -11,6 +11,7 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
+use helium::LaunchMode;
 use kwin::Action;
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -24,9 +25,9 @@ enum CliAction {
     NativeHost,
     InstallNativeHost,
     Close,
-    Toggle { isolated: bool },
-    Launch { isolated: bool },
-    FocusOrLaunch { isolated: bool },
+    Toggle(LaunchMode),
+    Launch(LaunchMode),
+    FocusOrLaunch(LaunchMode),
 }
 
 fn print_usage() {
@@ -39,6 +40,7 @@ fn print_usage() {
          \x20 --new-chat                   Ouvrir une nouvelle fenêtre / conversation Gemini\n\
          \x20 --shared-profile             Utiliser le profil Helium partagé principal (composable avec --toggle/--new-chat)\n\
          \x20 --isolated, --clean-profile  Profil isolé ultra-léger (mode par défaut, conservé par rétrocompatibilité)\n\
+         \x20 --window, --no-app           Ouvrir en fenêtre normale dédiée sans --app= (secours anti-1211)\n\
          \x20 --close, --quit              Fermer la fenêtre Gemini existante\n\
          \x20 --extension-path             Afficher le chemin de l'extension Clean UI\n\
          \x20 --logs                       Afficher les derniers logs de diagnostic locaux\n\
@@ -83,7 +85,8 @@ fn parse_args<I: IntoIterator<Item = String>>(args: I) -> Result<CliAction, Stri
     let mut new_chat = false;
     let mut close = false;
     let mut isolated = true;
-    let mut explicit_profile = false;
+    let mut app_mode = true;
+    let mut explicit_launch = false;
 
     for arg in args {
         match arg.as_str() {
@@ -99,24 +102,29 @@ fn parse_args<I: IntoIterator<Item = String>>(args: I) -> Result<CliAction, Stri
             "--toggle" => toggle = true,
             "--isolated" | "--clean-profile" => {
                 isolated = true;
-                explicit_profile = true;
+                explicit_launch = true;
             }
             "--shared-profile" => {
                 isolated = false;
-                explicit_profile = true;
+                explicit_launch = true;
+            }
+            "--window" | "--no-app" => {
+                app_mode = false;
+                explicit_launch = true;
             }
             _ => return Err(arg),
         }
     }
 
+    let mode = LaunchMode { isolated, app_mode };
     if close {
         Ok(CliAction::Close)
     } else if toggle {
-        Ok(CliAction::Toggle { isolated })
-    } else if new_chat || explicit_profile {
-        Ok(CliAction::Launch { isolated })
+        Ok(CliAction::Toggle(mode))
+    } else if new_chat || explicit_launch {
+        Ok(CliAction::Launch(mode))
     } else {
-        Ok(CliAction::FocusOrLaunch { isolated })
+        Ok(CliAction::FocusOrLaunch(mode))
     }
 }
 
@@ -151,16 +159,16 @@ fn main() {
         Ok(CliAction::Close) => {
             let _ = kwin::run_action(Action::Close, false);
         }
-        Ok(CliAction::Launch { isolated }) => helium::launch(isolated, &ext, &profile, None),
-        Ok(act @ (CliAction::Toggle { .. } | CliAction::FocusOrLaunch { .. })) => {
-            let (kwin_act, isolated) = match act {
-                CliAction::Toggle { isolated } => (Action::Toggle, isolated),
-                CliAction::FocusOrLaunch { isolated } => (Action::Focus, isolated),
+        Ok(CliAction::Launch(mode)) => helium::launch(mode, &ext, &profile, None),
+        Ok(act @ (CliAction::Toggle(_) | CliAction::FocusOrLaunch(_))) => {
+            let (kwin_act, mode) = match act {
+                CliAction::Toggle(mode) => (Action::Toggle, mode),
+                CliAction::FocusOrLaunch(mode) => (Action::Focus, mode),
                 _ => unreachable!(),
             };
-            let outcome = kwin::run_action(kwin_act, isolated);
+            let outcome = kwin::run_action(kwin_act, mode.isolated);
             if !outcome.handled {
-                helium::launch(isolated, &ext, &profile, outcome.portal_theme);
+                helium::launch(mode, &ext, &profile, outcome.portal_theme);
             }
         }
         Err(other) => {
@@ -181,7 +189,24 @@ mod tests {
 
     #[test]
     fn test_parse_cli_flags() {
-        assert_eq!(parse(&[]), Ok(CliAction::FocusOrLaunch { isolated: true }));
+        let iso_app = LaunchMode {
+            isolated: true,
+            app_mode: true,
+        };
+        let shared_app = LaunchMode {
+            isolated: false,
+            app_mode: true,
+        };
+        let iso_win = LaunchMode {
+            isolated: true,
+            app_mode: false,
+        };
+        let shared_win = LaunchMode {
+            isolated: false,
+            app_mode: false,
+        };
+
+        assert_eq!(parse(&[]), Ok(CliAction::FocusOrLaunch(iso_app)));
         assert_eq!(parse(&["-h"]), Ok(CliAction::Help));
         assert_eq!(parse(&["--help"]), Ok(CliAction::Help));
         assert_eq!(parse(&["-v"]), Ok(CliAction::Version));
@@ -199,41 +224,39 @@ mod tests {
         );
         assert_eq!(parse(&["--close"]), Ok(CliAction::Close));
         assert_eq!(parse(&["--quit"]), Ok(CliAction::Close));
-        assert_eq!(
-            parse(&["--new-chat"]),
-            Ok(CliAction::Launch { isolated: true })
-        );
+        assert_eq!(parse(&["--new-chat"]), Ok(CliAction::Launch(iso_app)));
         assert_eq!(
             parse(&["--new-chat", "--shared-profile"]),
-            Ok(CliAction::Launch { isolated: false })
+            Ok(CliAction::Launch(shared_app))
         );
-        assert_eq!(
-            parse(&["--isolated"]),
-            Ok(CliAction::Launch { isolated: true })
-        );
-        assert_eq!(
-            parse(&["--clean-profile"]),
-            Ok(CliAction::Launch { isolated: true })
-        );
+        assert_eq!(parse(&["--isolated"]), Ok(CliAction::Launch(iso_app)));
+        assert_eq!(parse(&["--clean-profile"]), Ok(CliAction::Launch(iso_app)));
         assert_eq!(
             parse(&["--shared-profile"]),
-            Ok(CliAction::Launch { isolated: false })
+            Ok(CliAction::Launch(shared_app))
         );
+        assert_eq!(parse(&["--window"]), Ok(CliAction::Launch(iso_win)));
+        assert_eq!(parse(&["--no-app"]), Ok(CliAction::Launch(iso_win)));
         assert_eq!(
-            parse(&["--toggle"]),
-            Ok(CliAction::Toggle { isolated: true })
+            parse(&["--window", "--shared-profile"]),
+            Ok(CliAction::Launch(shared_win))
         );
+        assert_eq!(parse(&["--toggle"]), Ok(CliAction::Toggle(iso_app)));
         assert_eq!(
             parse(&["--toggle", "--isolated"]),
-            Ok(CliAction::Toggle { isolated: true })
+            Ok(CliAction::Toggle(iso_app))
         );
         assert_eq!(
             parse(&["--toggle", "--shared-profile"]),
-            Ok(CliAction::Toggle { isolated: false })
+            Ok(CliAction::Toggle(shared_app))
         );
         assert_eq!(
             parse(&["--shared-profile", "--toggle"]),
-            Ok(CliAction::Toggle { isolated: false })
+            Ok(CliAction::Toggle(shared_app))
+        );
+        assert_eq!(
+            parse(&["--toggle", "--window"]),
+            Ok(CliAction::Toggle(iso_win))
         );
         assert_eq!(parse(&["--unknown"]), Err("--unknown".to_string()));
     }
