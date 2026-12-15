@@ -15,6 +15,13 @@ import {
   patchLocalStateObject,
   patchPreferencesObject,
 } from "../preview/lib.mjs";
+import {
+  buildProfileLaunchArgs,
+  classifyChromiumProcess,
+  formatComparisonReport,
+  parseSmapsRollup,
+  summarizeBackendRuns,
+} from "../scripts/profile-ram-startup.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT_DIR = path.resolve(__dirname, "..");
@@ -157,6 +164,7 @@ test("createBundleCache produces valid ustar tar.gz, memoizes buffers, and emits
     ["fullUpdate", cache.getFullUpdateCmd()],
     ["quickExtUpdate", cache.getQuickExtUpdateCmd()],
     ["debug1211", cache.getDebug1211Cmd()],
+    ["profileRam", cache.getProfileRamCmd()],
   ]) {
     assert.ok(payload.cmd.startsWith("bash -c '"), `${label} must start with bash -c '`);
     assert.ok(payload.cmd.endsWith("'"), `${label} must end with single quote`);
@@ -190,9 +198,19 @@ test("Rust launcher invariants: zero dependencies, all src/*.rs < 770 lines, ant
     "--disable-background-timer-throttling",
     "--disable-renderer-backgrounding",
     "--disable-backgrounding-occluded-windows",
+    "--disable-client-side-phishing-detection",
+    "--disable-domain-reliability",
+    "--use-angle=gl-egl",
   ]) {
     assert.ok(heliumRs.includes(`"${requiredFlag}"`), `src/helium.rs missing ${requiredFlag}`);
   }
+  for (const ramFeat of ["OptimizationGuideOnDeviceModel", "OnDeviceTranslation", "SafetyHub", "TabSearchFuzzySearch"]) {
+    assert.ok(heliumRs.includes(`"${ramFeat}"`), `src/helium.rs missing RAM feature ${ramFeat}`);
+  }
+  const mainRs = fs.readFileSync(path.join(srcDir, "main.rs"), "utf8");
+  assert.ok(mainRs.includes('"--gpu-backend=vulkan"'), "src/main.rs must support --gpu-backend=vulkan");
+  assert.ok(mainRs.includes('"--gpu-backend=gl"'), "src/main.rs must support --gpu-backend=gl");
+
   const heliumProdRs = heliumRs.split("#[cfg(test)]")[0];
   for (const forbidden of [
     "--flush-bytecode",
@@ -220,3 +238,71 @@ test("Rust launcher invariants: zero dependencies, all src/*.rs < 770 lines, ant
   const kwinRs = fs.readFileSync(path.join(srcDir, "kwin.rs"), "utf8");
   assert.ok(kwinRs.includes('rcl==="gemini-lite"'), "src/kwin.rs must match --class=gemini-lite windows");
 });
+
+test("profile-ram-startup pure helpers parse smaps_rollup, classify Chromium processes, build flags, and format A/B deltas", () => {
+  const smaps = parseSmapsRollup([
+    "55e0-7fff ---p 00000000 00:00 0 [rollup]",
+    "Rss:              184320 kB",
+    "Pss:              122880 kB",
+    "Shared_Clean:      40960 kB",
+    "Private_Dirty:     98304 kB",
+    "Swap:                  0 kB",
+  ].join("\n"));
+  assert.deepEqual(smaps, {
+    pssKb: 122880,
+    rssKb: 184320,
+    privateDirtyKb: 98304,
+    sharedCleanKb: 40960,
+    swapKb: 0,
+  });
+
+  assert.equal(classifyChromiumProcess("/opt/helium-browser-bin/helium --app=https://gemini.google.com/app"), "browser");
+  assert.equal(classifyChromiumProcess("/opt/helium-browser-bin/helium --type=gpu-process --use-angle=gl-egl"), "gpu-process");
+  assert.equal(classifyChromiumProcess("/opt/helium-browser-bin/helium --type=utility --utility-sub-type=network.mojom.NetworkService"), "network-service");
+  assert.equal(classifyChromiumProcess("/opt/helium-browser-bin/helium --type=utility --utility-sub-type=storage.mojom.StorageService"), "storage-service");
+  assert.equal(classifyChromiumProcess("/opt/helium-browser-bin/helium --type=renderer --extension-process"), "renderer-extension");
+  assert.equal(classifyChromiumProcess("/opt/helium-browser-bin/helium --type=renderer --lang=fr"), "renderer");
+
+  const glArgs = buildProfileLaunchArgs({ backend: "gl-egl", wayland: true, darkTheme: true, extDir: "" });
+  assert.ok(glArgs.includes("--use-gl=angle"));
+  assert.ok(glArgs.includes("--use-angle=gl-egl"));
+  assert.ok(glArgs.includes("--disable-client-side-phishing-detection"));
+  assert.ok(glArgs.includes("--ui-toolkit=fallback"));
+  assert.equal(glArgs.at(-1), "--app=https://gemini.google.com/app");
+
+  const mkRun = (gpuKb, totalKb, readyMs, glRenderer) => ({
+    glRenderer,
+    processCount: 6,
+    totalPssKb: totalKb,
+    totalPrivateDirtyKb: Math.round(totalKb * 0.8),
+    totalRssKb: Math.round(totalKb * 1.3),
+    byRoleKb: {
+      browser: { pssKb: 90 * 1024 },
+      "gpu-process": { pssKb: gpuKb },
+      renderer: { pssKb: totalKb - gpuKb - 90 * 1024 },
+    },
+    jsHeapUsedMb: 42.5,
+    domNodes: 3100,
+    timingsMs: { cdpReady: 210, domContentLoaded: 650, fcp: 720, inputReady: readyMs, load: readyMs + 250 },
+  });
+
+  const glSummary = summarizeBackendRuns("gl-egl", [
+    mkRun(55 * 1024, 310 * 1024, 1080, "ANGLE (AMD Radeon, OpenGL ES)"),
+    mkRun(50 * 1024, 300 * 1024, 1020, "ANGLE (AMD Radeon, OpenGL ES)"),
+    mkRun(60 * 1024, 320 * 1024, 1140, "ANGLE (AMD Radeon, OpenGL ES)"),
+  ]);
+  const vkSummary = summarizeBackendRuns("vulkan", [
+    mkRun(120 * 1024, 380 * 1024, 1210, "ANGLE (AMD Radeon, Vulkan)"),
+    mkRun(115 * 1024, 375 * 1024, 1190, "ANGLE (AMD Radeon, Vulkan)"),
+    mkRun(130 * 1024, 390 * 1024, 1250, "ANGLE (AMD Radeon, Vulkan)"),
+  ]);
+
+  assert.equal(glSummary.totalPssMb, 310);
+  assert.equal(vkSummary.totalPssMb, 380);
+  assert.equal(glSummary.byRolePssMb["gpu-process"], 55);
+  assert.equal(vkSummary.byRolePssMb["gpu-process"], 120);
+
+  const report = formatComparisonReport([glSummary, vkSummary]);
+  assert.ok(report.includes("Delta gl-egl vs vulkan : -70 Mo PSS total (-65 Mo gpu-process) | -130 ms prompt pret"));
+});
+

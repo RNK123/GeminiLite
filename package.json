@@ -6,7 +6,7 @@
     "dev": "node preview/server.mjs",
     "start": "node preview/server.mjs",
     "build": "node --check preview/lib.mjs && node --check preview/server.mjs && node tests/extension.test.js && node --test tests/anti1211-and-hub.test.mjs",
-    "lint": "node --check preview/lib.mjs && node --check preview/server.mjs && node --check scripts/bench-teamwork.mjs && node --check scripts/debug-1211.mjs && node tests/extension.test.js && node --test tests/anti1211-and-hub.test.mjs",
+    "lint": "node --check preview/lib.mjs && node --check preview/server.mjs && node --check scripts/bench-teamwork.mjs && node --check scripts/debug-1211.mjs && node --check scripts/profile-ram-startup.mjs && node tests/extension.test.js && node --test tests/anti1211-and-hub.test.mjs",
     "test": "node tests/extension.test.js && node --test tests/anti1211-and-hub.test.mjs"
   }
 }

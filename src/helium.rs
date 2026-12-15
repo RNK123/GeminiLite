@@ -38,11 +38,11 @@ const ISOLATED_DISABLE_FEATURES: &[&str] = &[
     "ForceThirdPartyCookieBlocking", "InfiniteTabsFreezing", "CalculateNativeWinOcclusion",
     "EnableBoundSessionCredentials", "DeviceBoundSessions", "BlockV8OptimizerOnUnfamiliarSites",
     "SpareRendererForSitePerProcess", "Prerender2", "BackForwardCache",
-    "MediaRouter", "OptimizationHints", "OptimizationTargetPrediction", "Translate",
-    "AutofillServerCommunication", "ReadingList", "LiveCaption", "HeavyAdIntervention",
-    "PreloadMediaEngagementData", "LensOverlay", "GlobalMediaControls", "TabHoverCardImages",
-    "ShoppingList", "HistoryEmbeddings", "Compose", "WallpaperSearch", "Glic",
-    "HistoryClusters", "SegmentationPlatform",
+    "MediaRouter", "OptimizationHints", "OptimizationTargetPrediction", "OptimizationGuideOnDeviceModel",
+    "Translate", "OnDeviceTranslation", "AutofillServerCommunication", "ReadingList", "LiveCaption",
+    "HeavyAdIntervention", "PreloadMediaEngagementData", "LensOverlay", "GlobalMediaControls",
+    "TabHoverCardImages", "TabSearchFuzzySearch", "SafetyHub", "ShoppingList", "HistoryEmbeddings",
+    "Compose", "WallpaperSearch", "Glic", "HistoryClusters", "SegmentationPlatform",
     "PartitionAllocLargeThreadCacheSize", "PartitionAllocLargeEmptySlotSpanRing",
     "AttributionReporting", "BrowsingTopics", "Fledge", "InterestGroupStorage",
 ];
@@ -65,15 +65,25 @@ const ISOLATED_COLD_START_FLAGS: &[&str] = &[
     "--no-first-run", "--no-default-browser-check",
     "--disable-default-apps", "--disable-component-update",
     "--disable-sync", "--no-pings", "--disable-breakpad",
+    "--disable-client-side-phishing-detection",
+    "--disable-domain-reliability",
     "--disable-background-timer-throttling",
     "--disable-renderer-backgrounding",
     "--disable-backgrounding-occluded-windows",
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GpuBackend {
+    Auto,
+    GlEgl,
+    Vulkan,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct LaunchMode {
     pub isolated: bool,
     pub app_mode: bool,
+    pub gpu_backend: GpuBackend,
 }
 
 pub fn launch(
@@ -94,7 +104,7 @@ pub fn launch(
         }
     }
     let wayland_active = is_wayland_session();
-    let has_vulkan_icd = has_hardware_vulkan_icd();
+    let has_vulkan_icd = mode.gpu_backend == GpuBackend::Vulkan && has_hardware_vulkan_icd();
     let effective_portal_theme = if mode.isolated && wayland_active {
         portal_theme.unwrap_or_else(dbus::query_portal_theme_oneshot)
     } else {
@@ -432,9 +442,22 @@ fn build_direct_args(
     if use_wayland {
         // Wayland in Helium 158 uses EGL/GL; Vulkan triggers a surface-factory error and extra RADV probe.
         FlagMerger::remove_features(&mut merger.enable_features, GPU_FEATURES);
-        if has_vulkan_icd && !merger.has_prefix("--use-gl=") && !merger.has_prefix("--use-angle=") {
-            merger.push_unique("--use-gl=angle");
-            merger.push_unique("--use-angle=vulkan");
+        match mode.gpu_backend {
+            GpuBackend::Vulkan if has_vulkan_icd => {
+                merger.set_or_replace_prefix("--use-gl=", "--use-gl=angle".to_string());
+                merger.set_or_replace_prefix("--use-angle=", "--use-angle=vulkan".to_string());
+            }
+            GpuBackend::GlEgl => {
+                merger.set_or_replace_prefix("--use-gl=", "--use-gl=angle".to_string());
+                merger.set_or_replace_prefix("--use-angle=", "--use-angle=gl-egl".to_string());
+            }
+            GpuBackend::Auto | GpuBackend::Vulkan => {
+                // Default to lightweight ANGLE gl-egl on Wayland (avoids Vulkan ICD/pipeline RAM & cold-start overhead).
+                if !merger.has_prefix("--use-gl=") && !merger.has_prefix("--use-angle=") {
+                    merger.push_unique("--use-gl=angle");
+                    merger.push_unique("--use-angle=gl-egl");
+                }
+            }
         }
     } else {
         for feat in GPU_FEATURES {
@@ -510,35 +533,24 @@ mod tests {
 
     const EXT_PATH: &str = "/home/eren/.local/share/gemini-lite/extension";
     const PROF_PATH: &str = "/home/eren/.local/share/gemini-lite/profile";
-    const ISO_APP: LaunchMode = LaunchMode { isolated: true, app_mode: true };
-    const SHARED_APP: LaunchMode = LaunchMode { isolated: false, app_mode: true };
+    const ISO_APP: LaunchMode = LaunchMode { isolated: true, app_mode: true, gpu_backend: GpuBackend::Auto };
+    const SHARED_APP: LaunchMode = LaunchMode { isolated: false, app_mode: true, gpu_backend: GpuBackend::Auto };
 
-    fn has(args: &[String], flag: &str) -> bool {
-        args.iter().any(|a| a == flag)
-    }
-
-    fn count_prefix(args: &[String], prefix: &str) -> usize {
-        args.iter().filter(|a| a.starts_with(prefix)).count()
-    }
-
-    fn find_prefix<'a>(args: &'a [String], prefix: &str) -> &'a str {
-        args.iter().find(|a| a.starts_with(prefix)).unwrap()
-    }
+    fn has(args: &[String], flag: &str) -> bool { args.iter().any(|a| a == flag) }
+    fn count_prefix(args: &[String], prefix: &str) -> usize { args.iter().filter(|a| a.starts_with(prefix)).count() }
+    fn find_prefix<'a>(args: &'a [String], prefix: &str) -> &'a str { args.iter().find(|a| a.starts_with(prefix)).unwrap() }
 
     #[test]
     fn test_parse_flags_content_comments_quotes_and_safety() {
         let conf = "# Comment\n   # Indented\n--load-extension=/home/eren/.local/share/gemini-lite/extension\n--enable-features=Vulkan,DefaultANGLEVulkan,VulkanFromANGLE\n--custom-arg=\"hello world\" --single='foo bar'\n--unsafe=$(whoami)\n--unsafe2=`id`\n";
         let mut flags = Vec::new();
         parse_flags_content(conf, &mut flags);
-        assert_eq!(
-            flags,
-            vec![
-                "--load-extension=/home/eren/.local/share/gemini-lite/extension",
-                "--enable-features=Vulkan,DefaultANGLEVulkan,VulkanFromANGLE",
-                "--custom-arg=hello world",
-                "--single=foo bar",
-            ]
-        );
+        assert_eq!(flags, vec![
+            "--load-extension=/home/eren/.local/share/gemini-lite/extension",
+            "--enable-features=Vulkan,DefaultANGLEVulkan,VulkanFromANGLE",
+            "--custom-arg=hello world",
+            "--single=foo bar",
+        ]);
     }
 
     #[test]
@@ -568,25 +580,16 @@ mod tests {
         );
 
         assert_eq!(count_prefix(&args, "--load-extension="), 1);
-        assert!(has(&args, &format!("--load-extension={EXT_PATH}")));
-        assert!(has(&args, &format!("--disable-extensions-except={EXT_PATH}")));
-        assert!(has(&args, &format!("--user-data-dir={PROF_PATH}")));
-        assert_eq!(count_prefix(&args, "--disk-cache-dir="), 0);
-        assert!(has(&args, "--disk-cache-size=268435456"));
-        assert!(!has(&args, "--process-per-site") && !has(&args, "--disable-background-networking"));
-        assert!(has(&args, "--disable-background-timer-throttling"));
-        assert!(has(&args, "--disable-renderer-backgrounding"));
-        assert!(has(&args, "--disable-backgrounding-occluded-windows"));
-        assert_eq!(count_prefix(&args, "--origin-to-force-quic-on="), 0);
-        assert_eq!(count_prefix(&args, "--js-flags="), 0);
-        assert!(has(&args, "--ui-toolkit=fallback") && has(&args, "--enable-wayland-ime"));
-        assert!(has(&args, "--force-dark-mode"));
-        assert_eq!(count_prefix(&args, "--ozone-platform"), 1);
-        assert!(has(&args, "--ozone-platform=wayland"));
-        assert!(has(&args, "--use-gl=angle") && has(&args, "--use-angle=vulkan"));
-        assert!(has(&args, "--force-gpu-mem-available-mb=128"));
-        assert!(has(&args, "--gpu-rasterization-msaa-sample-count=0"));
-        assert!(has(&args, "--num-raster-threads=2"));
+        assert!(has(&args, &format!("--load-extension={EXT_PATH}")) && has(&args, &format!("--disable-extensions-except={EXT_PATH}")));
+        assert!(has(&args, &format!("--user-data-dir={PROF_PATH}")) && count_prefix(&args, "--disk-cache-dir=") == 0);
+        assert!(has(&args, "--disk-cache-size=268435456") && !has(&args, "--process-per-site") && !has(&args, "--disable-background-networking"));
+        assert!(has(&args, "--disable-background-timer-throttling") && has(&args, "--disable-renderer-backgrounding") && has(&args, "--disable-backgrounding-occluded-windows"));
+        assert!(count_prefix(&args, "--origin-to-force-quic-on=") == 0 && count_prefix(&args, "--js-flags=") == 0);
+        assert!(has(&args, "--ui-toolkit=fallback") && has(&args, "--enable-wayland-ime") && has(&args, "--force-dark-mode"));
+        assert!(count_prefix(&args, "--ozone-platform") == 1 && has(&args, "--ozone-platform=wayland"));
+        assert!(has(&args, "--use-gl=angle") && has(&args, "--use-angle=gl-egl"));
+        assert!(has(&args, "--disable-client-side-phishing-detection") && has(&args, "--disable-domain-reliability"));
+        assert!(has(&args, "--force-gpu-mem-available-mb=128") && has(&args, "--gpu-rasterization-msaa-sample-count=0") && has(&args, "--num-raster-threads=2"));
 
         assert_eq!(count_prefix(&args, "--enable-features="), 1);
         let enabled = find_prefix(&args, "--enable-features=");
@@ -603,61 +606,56 @@ mod tests {
             "ExistingDisabled", "HeliumNoise", "HeliumNoiseCanvas", "HeliumNoiseAudio",
             "HeliumNoiseCpuCores", "ForceThirdPartyCookieBlocking", "InfiniteTabsFreezing",
             "CalculateNativeWinOcclusion", "SpareRendererForSitePerProcess",
+            "OptimizationGuideOnDeviceModel", "OnDeviceTranslation", "SafetyHub",
         ] {
             assert!(disabled.contains(must_have), "missing {must_have}");
         }
-        assert!(!disabled.contains("MemoryCacheStrongReference"));
-        assert!(!disabled.contains("NetworkServiceOutOfProcess"));
-        assert!(!disabled.contains("AudioServiceOutOfProcess"));
+        assert!(!disabled.contains("MemoryCacheStrongReference") && !disabled.contains("NetworkServiceOutOfProcess") && !disabled.contains("AudioServiceOutOfProcess"));
         for feat in ISOLATED_DISABLE_FEATURES {
             assert!(disabled.contains(feat), "missing disabled feature {feat}");
         }
 
-        assert!(!has(&args, "--disable-extensions"));
-        assert!(!args.iter().any(|a| a.contains("--password-store=")));
+        assert!(!has(&args, "--disable-extensions") && !args.iter().any(|a| a.contains("--password-store=")));
         assert_eq!(args.last().map(String::as_str), Some("--app=https://gemini.google.com/app"));
     }
 
     #[test]
-    fn test_window_mode_omits_app_flag_and_sets_class() {
-        let mode = LaunchMode { isolated: true, app_mode: false };
+    fn test_window_mode_and_explicit_gpu_backends() {
+        let mode = LaunchMode { isolated: true, app_mode: false, gpu_backend: GpuBackend::Vulkan };
         let args = build_direct_args(
-            mode, vec![], Path::new(EXT_PATH), Path::new(PROF_PATH), true, PortalTheme::Dark, true,
+            mode, vec!["--use-angle=gl-egl".to_string()], Path::new(EXT_PATH), Path::new(PROF_PATH), true, PortalTheme::Dark, true,
         );
-        assert_eq!(count_prefix(&args, "--app="), 0);
-        assert!(has(&args, "--class=gemini-lite"));
+        assert!(count_prefix(&args, "--app=") == 0 && has(&args, "--class=gemini-lite"));
+        assert!(has(&args, "--use-gl=angle") && has(&args, "--use-angle=vulkan"));
         assert_eq!(args.last().map(String::as_str), Some("https://gemini.google.com/app"));
+
+        let gl_mode = LaunchMode { isolated: true, app_mode: true, gpu_backend: GpuBackend::GlEgl };
+        let gl_args = build_direct_args(
+            gl_mode, vec!["--use-angle=vulkan".to_string()], Path::new(EXT_PATH), Path::new(PROF_PATH), true, PortalTheme::Dark, true,
+        );
+        assert!(has(&gl_args, "--use-angle=gl-egl") && !has(&gl_args, "--use-angle=vulkan"));
     }
 
     #[test]
     fn test_portal_theme_and_toolkit_overrides() {
-        let ext = Path::new(EXT_PATH);
-        let prof = Path::new(PROF_PATH);
+        let (ext, prof) = (Path::new(EXT_PATH), Path::new(PROF_PATH));
 
         let light = build_direct_args(ISO_APP, vec![], ext, prof, true, PortalTheme::Light, false);
-        assert!(has(&light, "--ui-toolkit=fallback") && has(&light, "--enable-wayland-ime"));
-        assert!(!has(&light, "--force-dark-mode") && !has(&light, "--use-angle=vulkan"));
+        assert!(has(&light, "--ui-toolkit=fallback") && has(&light, "--enable-wayland-ime") && !has(&light, "--force-dark-mode") && has(&light, "--use-angle=gl-egl"));
 
         let unavail = build_direct_args(ISO_APP, vec![], ext, prof, true, PortalTheme::Unavailable, false);
-        assert!(!has(&unavail, "--ui-toolkit=fallback") && !has(&unavail, "--enable-wayland-ime"));
-        assert!(!has(&unavail, "--force-dark-mode"));
+        assert!(!has(&unavail, "--ui-toolkit=fallback") && !has(&unavail, "--enable-wayland-ime") && !has(&unavail, "--force-dark-mode"));
 
-        let user_gtk = build_direct_args(
-            ISO_APP, vec!["--ui-toolkit=gtk".to_string()], ext, prof, true, PortalTheme::Dark, false,
-        );
-        assert!(has(&user_gtk, "--ui-toolkit=gtk") && !has(&user_gtk, "--ui-toolkit=fallback"));
-        assert!(!has(&user_gtk, "--force-dark-mode"));
+        let user_gtk = build_direct_args(ISO_APP, vec!["--ui-toolkit=gtk".to_string()], ext, prof, true, PortalTheme::Dark, false);
+        assert!(has(&user_gtk, "--ui-toolkit=gtk") && !has(&user_gtk, "--ui-toolkit=fallback") && !has(&user_gtk, "--force-dark-mode"));
 
-        let user_gtk4 = build_direct_args(
-            ISO_APP, vec!["--gtk-version=4".to_string()], ext, prof, true, PortalTheme::Dark, false,
-        );
+        let user_gtk4 = build_direct_args(ISO_APP, vec!["--gtk-version=4".to_string()], ext, prof, true, PortalTheme::Dark, false);
         assert!(has(&user_gtk4, "--gtk-version=4") && !has(&user_gtk4, "--ui-toolkit=fallback"));
     }
 
     #[test]
     fn test_respects_user_disk_cache_and_explicit_ozone_and_no_wayland() {
-        let ext = Path::new(EXT_PATH);
-        let prof = Path::new(PROF_PATH);
+        let (ext, prof) = (Path::new(EXT_PATH), Path::new(PROF_PATH));
         let conf = vec![
             "--disk-cache-dir=/custom/cache".to_string(),
             "--disk-cache-size=536870912".to_string(),
@@ -665,9 +663,7 @@ mod tests {
             "--ozone-platform=x11".to_string(),
         ];
         let args = build_direct_args(ISO_APP, conf, ext, prof, true, PortalTheme::Dark, true);
-        assert!(has(&args, "--disk-cache-dir=/custom/cache"));
-        assert!(has(&args, "--disk-cache-size=536870912"));
-        assert_eq!(count_prefix(&args, "--disk-cache-size="), 1);
+        assert!(has(&args, "--disk-cache-dir=/custom/cache") && has(&args, "--disk-cache-size=536870912") && count_prefix(&args, "--disk-cache-size=") == 1);
         assert!(has(&args, "--ozone-platform=x11") && !has(&args, "--ozone-platform=wayland"));
         assert!(!has(&args, "--ozone-platform-hint=auto") && !has(&args, "--ui-toolkit=fallback"));
         let enabled = find_prefix(&args, "--enable-features=");
@@ -677,14 +673,12 @@ mod tests {
 
         let args_no_wl = build_direct_args(ISO_APP, vec![], ext, prof, false, PortalTheme::Dark, true);
         assert!(has(&args_no_wl, "--ozone-platform-hint=auto") && !has(&args_no_wl, "--ui-toolkit=fallback"));
-        assert_eq!(count_prefix(&args_no_wl, "--disk-cache-dir="), 0);
-        assert!(has(&args_no_wl, "--disk-cache-size=268435456"));
+        assert!(count_prefix(&args_no_wl, "--disk-cache-dir=") == 0 && has(&args_no_wl, "--disk-cache-size=268435456"));
     }
 
     #[test]
     fn test_build_direct_args_shared_preserves_profile() {
-        let ext = Path::new(EXT_PATH);
-        let prof = Path::new(PROF_PATH);
+        let (ext, prof) = (Path::new(EXT_PATH), Path::new(PROF_PATH));
         let conf_flags = vec![
             format!("--load-extension={EXT_PATH}"),
             "--ozone-platform-hint=x11".to_string(),
@@ -704,18 +698,15 @@ mod tests {
         assert_eq!(args.last().map(String::as_str), Some("--app=https://gemini.google.com/app"));
 
         let shared_wl = build_direct_args(
-            SHARED_APP,
-            vec!["--enable-features=Vulkan,DefaultANGLEVulkan,VulkanFromANGLE".to_string()],
-            ext, prof, true, PortalTheme::Dark, false,
+            SHARED_APP, vec!["--enable-features=Vulkan,DefaultANGLEVulkan,VulkanFromANGLE".to_string()], ext, prof, true, PortalTheme::Dark, false,
         );
-        assert_eq!(count_prefix(&shared_wl, "--enable-features="), 0);
-        assert!(!has(&shared_wl, "--ui-toolkit=fallback"));
+        assert!(count_prefix(&shared_wl, "--enable-features=") == 0 && !has(&shared_wl, "--ui-toolkit=fallback"));
     }
 
     #[test]
     fn test_user_overrides_for_gpu_v8_and_features_respected() {
         let conf = vec![
-            "--use-angle=gl-egl".to_string(),
+            "--use-angle=vulkan".to_string(),
             "--force-gpu-mem-available-mb=256".to_string(),
             "--js-flags=--max-semi-space-size=16".to_string(),
             "--disable-features=ANGLETrimMemory".to_string(),
@@ -723,19 +714,15 @@ mod tests {
         let args = build_direct_args(
             ISO_APP, conf, Path::new(EXT_PATH), Path::new(PROF_PATH), true, PortalTheme::Dark, true,
         );
-        assert!(has(&args, "--use-angle=gl-egl") && !has(&args, "--use-angle=vulkan"));
-        assert!(has(&args, "--force-gpu-mem-available-mb=256"));
-        assert!(has(&args, "--js-flags=--max-semi-space-size=16"));
+        assert!(has(&args, "--use-angle=vulkan") && !has(&args, "--use-angle=gl-egl"));
+        assert!(has(&args, "--force-gpu-mem-available-mb=256") && has(&args, "--js-flags=--max-semi-space-size=16"));
         assert!(!find_prefix(&args, "--enable-features=").contains("ANGLETrimMemory"));
     }
 
     #[test]
     fn test_build_ld_library_path() {
         assert_eq!(build_ld_library_path_with_dirs(None, false, false), "/opt/helium-browser-bin");
-        assert_eq!(
-            build_ld_library_path_with_dirs(Some("/usr/local/lib"), false, false),
-            "/opt/helium-browser-bin:/usr/local/lib"
-        );
+        assert_eq!(build_ld_library_path_with_dirs(Some("/usr/local/lib"), false, false), "/opt/helium-browser-bin:/usr/local/lib");
         assert_eq!(
             build_ld_library_path_with_dirs(Some("/usr/local/lib"), true, true),
             "/opt/helium-browser-bin:/opt/helium-browser-bin/lib:/opt/helium-browser-bin/lib.target:/usr/local/lib"

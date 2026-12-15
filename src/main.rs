@@ -11,7 +11,7 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
-use helium::LaunchMode;
+use helium::{GpuBackend, LaunchMode};
 use kwin::Action;
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -40,6 +40,7 @@ fn print_usage() {
          \x20 --new-chat                   Ouvrir une nouvelle fenêtre / conversation Gemini\n\
          \x20 --shared-profile             Utiliser le profil Helium partagé principal (composable avec --toggle/--new-chat)\n\
          \x20 --isolated, --clean-profile  Profil isolé ultra-léger (mode par défaut, conservé par rétrocompatibilité)\n\
+         \x20 --gpu-backend=gl|vulkan      Backend ANGLE sur Wayland (défaut: gl-egl, plus léger en RAM et à froid)\n\
          \x20 --window, --no-app           Ouvrir en fenêtre normale dédiée sans --app= (secours anti-1211)\n\
          \x20 --close, --quit              Fermer la fenêtre Gemini existante\n\
          \x20 --extension-path             Afficher le chemin de l'extension Clean UI\n\
@@ -86,6 +87,7 @@ fn parse_args<I: IntoIterator<Item = String>>(args: I) -> Result<CliAction, Stri
     let mut close = false;
     let mut isolated = true;
     let mut app_mode = true;
+    let mut gpu_backend = GpuBackend::Auto;
     let mut explicit_launch = false;
 
     for arg in args {
@@ -108,6 +110,14 @@ fn parse_args<I: IntoIterator<Item = String>>(args: I) -> Result<CliAction, Stri
                 isolated = false;
                 explicit_launch = true;
             }
+            "--gpu-backend=gl" | "--gpu-backend=gl-egl" => {
+                gpu_backend = GpuBackend::GlEgl;
+                explicit_launch = true;
+            }
+            "--gpu-backend=vulkan" => {
+                gpu_backend = GpuBackend::Vulkan;
+                explicit_launch = true;
+            }
             "--window" | "--no-app" => {
                 app_mode = false;
                 explicit_launch = true;
@@ -116,7 +126,11 @@ fn parse_args<I: IntoIterator<Item = String>>(args: I) -> Result<CliAction, Stri
         }
     }
 
-    let mode = LaunchMode { isolated, app_mode };
+    let mode = LaunchMode {
+        isolated,
+        app_mode,
+        gpu_backend,
+    };
     if close {
         Ok(CliAction::Close)
     } else if toggle {
@@ -193,18 +207,32 @@ mod tests {
         let iso_app = LaunchMode {
             isolated: true,
             app_mode: true,
+            gpu_backend: GpuBackend::Auto,
         };
         let shared_app = LaunchMode {
             isolated: false,
             app_mode: true,
+            gpu_backend: GpuBackend::Auto,
         };
         let iso_win = LaunchMode {
             isolated: true,
             app_mode: false,
+            gpu_backend: GpuBackend::Auto,
         };
         let shared_win = LaunchMode {
             isolated: false,
             app_mode: false,
+            gpu_backend: GpuBackend::Auto,
+        };
+        let iso_gl = LaunchMode {
+            isolated: true,
+            app_mode: true,
+            gpu_backend: GpuBackend::GlEgl,
+        };
+        let iso_vk = LaunchMode {
+            isolated: true,
+            app_mode: true,
+            gpu_backend: GpuBackend::Vulkan,
         };
 
         assert_eq!(parse(&[]), Ok(CliAction::FocusOrLaunch(iso_app)));
@@ -235,6 +263,19 @@ mod tests {
         assert_eq!(
             parse(&["--shared-profile"]),
             Ok(CliAction::Launch(shared_app))
+        );
+        assert_eq!(parse(&["--gpu-backend=gl"]), Ok(CliAction::Launch(iso_gl)));
+        assert_eq!(
+            parse(&["--gpu-backend=gl-egl"]),
+            Ok(CliAction::Launch(iso_gl))
+        );
+        assert_eq!(
+            parse(&["--gpu-backend=vulkan"]),
+            Ok(CliAction::Launch(iso_vk))
+        );
+        assert_eq!(
+            parse(&["--toggle", "--gpu-backend=vulkan"]),
+            Ok(CliAction::Toggle(iso_vk))
         );
         assert_eq!(parse(&["--window"]), Ok(CliAction::Launch(iso_win)));
         assert_eq!(parse(&["--no-app"]), Ok(CliAction::Launch(iso_win)));

@@ -348,17 +348,17 @@ function renderHtml() {
       <span class="ver">v${escapeHtml(version)} · ext ${escapeHtml(extVersion)}</span>
     </header>
 
-    <div class="fix-banner" role="region" aria-label="Correctif erreur 1211">
-      <strong>Correctif complet anti-(1211) au 1er essai — Extension v${escapeHtml(extVersion)}</strong>
+    <div class="fix-banner" role="region" aria-label="Optimisations RAM, lancement et anti-1211">
+      <strong>RAM &amp; lancement à froid optimisés (ANGLE gl-egl) + anti-(1211) — Extension v${escapeHtml(extVersion)}</strong>
       <p>
-        Empêche le gel d'onglet Helium (<code>InfiniteTabsFreezing</code> + <code>MemorySaver</code> dans <code>Local State</code>) pour que le renouvellement des jetons <code>RotateCookies</code> / BotGuard ne s'interrompe plus en arrière-plan (<code>Meta+G</code>), auto-répare les verrous <code>SingletonLock</code> orphelins, autorise les RPC <code>scone-pa</code> / <code>gen_204</code> et désactive <code>HeliumNoise</code> sans toucher à ta session Google.
+        Passe Wayland sur <code>--use-angle=gl-egl</code> par défaut (évite le coût mémoire/init du driver Vulkan, avec <code>--gpu-backend=vulkan</code> en option), coupe les modèles embarqués inutiles (<code>client-side-phishing</code>, <code>OptimizationGuideOnDeviceModel</code>, <code>OnDeviceTranslation</code>, <code>SafetyHub</code>) et conserve la protection complète anti-(1211) sans toucher à ta session Google.
       </p>
     </div>
 
     <section class="card card-featured">
-      <h2>Mise à jour 1-clic &amp; correctif (1211) — sans téléchargement</h2>
+      <h2>Mise à jour 1-clic &amp; profiler réel — sans préchargement</h2>
       <p>
-        Utilise la <strong>Mise à jour complète</strong> ci-dessous une fois pour recompiler également <code>~/.local/bin/gemini-lite</code> (compatible <code>fish</code>, <code>zsh</code> et <code>bash</code>). Ta connexion Google est intégralement conservée.
+        Utilise la <strong>Mise à jour complète</strong> ci-dessous pour recompiler <code>~/.local/bin/gemini-lite</code> (compatible <code>fish</code>, <code>zsh</code> et <code>bash</code>), puis mesure le gain réel <code>gl-egl</code> vs <code>vulkan</code> sur ta machine.
       </p>
       <div class="steps">
         <div class="step">
@@ -366,7 +366,15 @@ function renderHtml() {
             <span class="step-title">Recommandé · Mise à jour complète A-Z (Binaire Rust + Extension v${escapeHtml(extVersion)})</span>
             <button class="btn btn-primary" id="full-update-btn" type="button">Copier la mise à jour complète</button>
           </div>
-          <div class="hint" id="full-update-status">Recompile le lanceur Rust anti-gel (~2 s), installe l'extension v${escapeHtml(extVersion)}, répare Preferences + Local State et relance GeminiLite.</div>
+          <div class="hint" id="full-update-status">Recompile le lanceur Rust (ANGLE gl-egl + coupe modèles embarqués, ~2 s), installe l'extension v${escapeHtml(extVersion)} et relance GeminiLite.</div>
+        </div>
+
+        <div class="step">
+          <div class="step-head">
+            <span class="step-title">Profiler réel · RAM (PSS par processus) &amp; lancement à froid (gl-egl vs vulkan)</span>
+            <button class="btn" id="profile-ram-btn" type="button">Copier le profiler RAM &amp; lancement</button>
+          </div>
+          <div class="hint" id="profile-ram-status">Lance 3 démarrages à froid réels par backend (sans préchargement) et affiche le détail PSS noyau par processus (Browser, GPU, Renderer, Network) + temps jusqu'au prompt prêt.</div>
         </div>
 
         <div class="step">
@@ -504,6 +512,15 @@ function renderHtml() {
     });
 
     wireApiCopyButton({
+      btnId: "profile-ram-btn",
+      statusId: "profile-ram-status",
+      endpoint: "/api/profile-ram-cmd",
+      idleLabel: "Copier le profiler RAM & lancement",
+      successHint: () =>
+        "Profiler RAM & lancement copié. Colle-le dans ton terminal (Ctrl+Shift+V) pour comparer gl-egl vs vulkan en conditions réelles.",
+    });
+
+    wireApiCopyButton({
       btnId: "debug-1211-btn",
       statusId: "debug-1211-status",
       endpoint: "/api/debug-1211-cmd",
@@ -581,6 +598,12 @@ const server = http.createServer((req, res) => {
   if (url.pathname === "/api/debug-1211-cmd" && req.method === "GET") {
     res.writeHead(200, { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" });
     res.end(JSON.stringify(cache.getDebug1211Cmd()));
+    return;
+  }
+
+  if (url.pathname === "/api/profile-ram-cmd" && req.method === "GET") {
+    res.writeHead(200, { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" });
+    res.end(JSON.stringify(cache.getProfileRamCmd()));
     return;
   }
 

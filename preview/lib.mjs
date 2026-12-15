@@ -386,6 +386,7 @@ export function createBundleCache(rootDir) {
   let fullCache = { sig: "", tarGz: null, installerSh: "", fullCmd: "", files: [] };
   let quickCache = { sig: "", cmd: "", extVersion: "" };
   let debugCache = { mtimeMs: -1, cmd: "" };
+  let profileCache = { mtimeMs: -1, cmd: "" };
 
   function ensureFull() {
     const files = collectBundleFiles(rootDir);
@@ -467,6 +468,19 @@ ${wrappedB64}`;
     return cmd;
   }
 
+  function getProfileRamCmd() {
+    const scriptPath = path.join(rootDir, "scripts", "profile-ram-startup.mjs");
+    const st = fs.statSync(scriptPath);
+    const mtimeMs = Math.trunc(st.mtimeMs);
+    if (mtimeMs === profileCache.mtimeMs && profileCache.cmd) {
+      return profileCache.cmd;
+    }
+    const gzB64 = zlib.gzipSync(fs.readFileSync(scriptPath), { level: 9 }).toString("base64");
+    const cmd = `bash -c 'set -e; T=$(mktemp -d); trap "rm -rf \\"$T\\"" EXIT; printf "%s" "${gzB64}" | base64 -d | gzip -dc > "$T/profile-ram-startup.mjs"; node "$T/profile-ram-startup.mjs"'`;
+    profileCache = { mtimeMs, cmd };
+    return cmd;
+  }
+
   return {
     getVersions: () => readVersions(rootDir),
     getBundleFiles: () => ensureFull().files,
@@ -475,5 +489,6 @@ ${wrappedB64}`;
     getFullUpdateCmd: () => ({ ...readVersions(rootDir), cmd: ensureFull().fullCmd }),
     getQuickExtUpdateCmd,
     getDebug1211Cmd: () => ({ ...readVersions(rootDir), cmd: getDebug1211Cmd() }),
+    getProfileRamCmd: () => ({ ...readVersions(rootDir), cmd: getProfileRamCmd() }),
   };
 }
