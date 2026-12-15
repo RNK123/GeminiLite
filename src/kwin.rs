@@ -203,6 +203,24 @@ mod tests {
         };
         assert!(conn.unique_name().starts_with(':'));
 
+        // Skip live KWin execution on headless/non-KDE environments where org.kde.KWin is absent.
+        let mut owner_body = Vec::with_capacity(KWIN_DEST.len() + 8);
+        enc_str(&mut owner_body, KWIN_DEST);
+        let has_kwin = conn
+            .call_simple(
+                "org.freedesktop.DBus",
+                "/org/freedesktop/DBus",
+                "org.freedesktop.DBus",
+                "NameHasOwner",
+                "s",
+                &owner_body,
+            )
+            .and_then(|msg| msg.body_bool())
+            .unwrap_or(false);
+        if !has_kwin {
+            return;
+        }
+
         let plugin = format!("gemini_lite_ut_{}", std::process::id());
         let js = format!(
             r#"(function(){{callDBus("{}","/gl","org.gl.R","Done",true);}})();"#,
