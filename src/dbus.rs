@@ -204,6 +204,7 @@ fn build_message(
     msg
 }
 
+#[allow(clippy::too_many_arguments)]
 fn build_method_call(
     serial: u32,
     flags: u8,
@@ -501,6 +502,7 @@ impl DBusConn {
         self.call(dest, path, iface, member, sig, body, &mut |_| {})
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn call<F: FnMut(&DBusMsg)>(
         &mut self,
         dest: &str,
