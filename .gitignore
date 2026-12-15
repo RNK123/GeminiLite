@@ -1,4 +1,7 @@
 target/
 *.log
+.DS_Store
+GEMINI.md
+HANDOFF.md
 
 extension/_metadata/

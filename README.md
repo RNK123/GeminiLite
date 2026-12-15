@@ -1,5 +1,9 @@
 # GeminiLite 3.0 (Rust + Helium)
 
+[![CI](https://github.com/RNK123/GeminiLite/actions/workflows/ci.yml/badge.svg)](https://github.com/RNK123/GeminiLite/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/RNK123/GeminiLite)](https://github.com/RNK123/GeminiLite/releases/latest)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+
 Client dédié ultra-léger et réactif pour **Google Gemini** (`https://gemini.google.com/app`), écrit en **Rust** (zéro dépendance externe) et propulsé directement par **Helium** (`/opt/helium-browser-bin/helium`) sur **CachyOS + KDE Plasma 6 Wayland**.
 
 ## Architecture
@@ -42,3 +46,21 @@ Pour désinstaller : `./install.sh --uninstall` (ou `make uninstall`).
 ## Raccourci global KDE Plasma
 
 Dans **Configuration du système → Raccourcis → Ajouter une commande**, ajoutez `~/.local/bin/gemini-lite --toggle` et associez-le par exemple à `Meta+G`.
+
+## Développement & Tests
+
+```bash
+# Compiler le binaire release Rust (zéro dépendance)
+make
+
+# Lancer les tests Rust + suite de tests de l'extension MV3
+make test
+node --test tests/anti1211-and-hub.test.mjs
+
+# Vérification clippy + syntaxe JS/JSON
+make check
+```
+
+## Licence
+
+[MIT](LICENSE)

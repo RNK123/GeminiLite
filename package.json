@@ -1,6 +1,7 @@
 {
   "name": "gemini-lite",
   "version": "3.0.0",
+  "license": "MIT",
   "private": true,
   "scripts": {
     "dev": "node preview/server.mjs",
