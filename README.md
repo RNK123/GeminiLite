@@ -1,8 +1,14 @@
-# GeminiLite 3.0 (Rust + Helium)
+<p align="center">
+  <img src="assets/logo.svg" alt="GeminiLite logo" width="112" height="112">
+</p>
 
-[![CI](https://github.com/RNK123/GeminiLite/actions/workflows/ci.yml/badge.svg)](https://github.com/RNK123/GeminiLite/actions/workflows/ci.yml)
-[![Release](https://img.shields.io/github/v/release/RNK123/GeminiLite)](https://github.com/RNK123/GeminiLite/releases/latest)
-[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+<h1 align="center">GeminiLite 3.0 (Rust + Helium)</h1>
+
+<p align="center">
+  <a href="https://github.com/RNK123/GeminiLite/actions/workflows/ci.yml"><img src="https://github.com/RNK123/GeminiLite/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
+  <a href="https://github.com/RNK123/GeminiLite/releases/latest"><img src="https://img.shields.io/github/v/release/RNK123/GeminiLite" alt="Release"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-blue.svg" alt="License: MIT"></a>
+</p>
 
 Client dédié ultra-léger et réactif pour **Google Gemini** (`https://gemini.google.com/app`), écrit en **Rust** (zéro dépendance externe) et propulsé directement par **Helium** (`/opt/helium-browser-bin/helium`) sur **CachyOS + KDE Plasma 6 Wayland**.
 
