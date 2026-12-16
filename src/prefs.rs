@@ -9,7 +9,7 @@ const DISABLED_EXT_IDS: [&str; 2] = [
 const DISABLED_EXT_OBJ: &str = r#"{"state":0,"disable_reasons":[1],"preferences":{}}"#;
 const INITIAL_PREFERENCES: &[u8] = br#"{"extensions":{"settings":{"blockjmkbacgjkknlgpkjjiijinjdanf":{"state":0,"disable_reasons":[1],"preferences":{}},"jfnekidfgkhnfagaabpddmioknbjglgp":{"state":0,"disable_reasons":[1],"preferences":{}}}},"helium":{"noise":{"enabled":false}},"net":{"network_prediction_options":0},"profile":{"cookie_controls_mode":0}}"#;
 const INITIAL_LOCAL_STATE: &[u8] = br#"{"performance_tuning":{"high_efficiency_mode":{"state":0}}}"#;
-const SW_MIGRATION_MARKER: &str = ".gl-anti1211-v3";
+const SW_MIGRATION_MARKER: &str = ".gl-sw-reset-v4";
 
 fn read_local_hostname() -> String {
     for p in ["/proc/sys/kernel/hostname", "/etc/hostname"] {
@@ -66,8 +66,8 @@ fn patch_json_file(path: &Path, initial: &[u8], patcher: fn(&[u8]) -> PatchOutco
 
 /// Prepares an isolated GeminiLite profile before launching Helium:
 /// - Skips mutations only if `SingletonLock` points to a LIVE process; purges stale dead-PID locks.
-/// - Runs a one-time `.gl-anti1211-v3` cleanup of `Service Worker/{CacheStorage,ScriptCache}`,
-///   `Code Cache/js`, and `GPUCache` while leaving `Cookies` untouched.
+/// - Runs a one-time `.gl-sw-reset-v4` cleanup of `Service Worker` (Database, ScriptCache, CacheStorage),
+///   `Code Cache/js`, and `GPUCache` while leaving `Cookies` untouched, clearing stale MV3 SW registrations.
 /// - Atomically patches `Local State` (`performance_tuning.high_efficiency_mode.state = 0`) and
 ///   `Default/Preferences` (`helium.noise.enabled = false`, `profile.cookie_controls_mode = 0`,
 ///   `net.network_prediction_options = 0`, built-in `uBlock Origin` & `extstore_fixups` disabled).
@@ -78,15 +78,10 @@ pub fn prepare_isolated_profile(profile_dir: &Path) {
     let default_dir = profile_dir.join("Default");
     let marker_path = profile_dir.join(SW_MIGRATION_MARKER);
     if !marker_path.exists() && fs::create_dir_all(profile_dir).is_ok() {
-        for rel in [
-            "Service Worker/CacheStorage",
-            "Service Worker/ScriptCache",
-            "Code Cache/js",
-            "GPUCache",
-        ] {
+        for rel in ["Service Worker", "Code Cache/js", "GPUCache"] {
             let _ = fs::remove_dir_all(default_dir.join(rel));
         }
-        let _ = fs::write(&marker_path, b"v3.9.0\n");
+        let _ = fs::write(&marker_path, b"v3.9.0-sw4\n");
     }
     patch_json_file(&profile_dir.join("Local State"), INITIAL_LOCAL_STATE, patch_local_state_bytes);
     patch_json_file(&default_dir.join("Preferences"), INITIAL_PREFERENCES, patch_preferences_bytes);
@@ -729,12 +724,14 @@ mod tests {
 
         let p_mig = base.join("mig");
         fs::create_dir_all(p_mig.join("Default/Service Worker/CacheStorage/blob")).unwrap();
+        fs::create_dir_all(p_mig.join("Default/Service Worker/Database")).unwrap();
+        fs::write(p_mig.join("Default/Service Worker/Database/000003.log"), b"stale").unwrap();
         fs::create_dir_all(p_mig.join("Default/Code Cache/js/entry")).unwrap();
         let cookies = p_mig.join("Default/Cookies");
         fs::write(&cookies, b"SQLite format 3").unwrap();
         fs::write(p_mig.join("Local State"), br#"{"performance_tuning":{"high_efficiency_mode":{"state":2}}}"#).unwrap();
         prepare_isolated_profile(&p_mig);
-        assert!(!p_mig.join("Default/Service Worker/CacheStorage").exists());
+        assert!(!p_mig.join("Default/Service Worker").exists());
         assert!(!p_mig.join("Default/Code Cache/js").exists());
         assert!(cookies.exists(), "Cookies must never be deleted");
         assert_eq!(patch_str(&fs::read_to_string(p_mig.join("Default/Preferences")).unwrap()), PatchOutcome::AlreadyClean);

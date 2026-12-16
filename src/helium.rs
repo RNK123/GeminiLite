@@ -13,7 +13,6 @@ const HELIUM_WRAPPER: &str = "/opt/helium-browser-bin/helium-wrapper";
 const SYS_FLAGS_CONF: &str = "/etc/helium-browser-flags.conf";
 const GEMINI_URL: &str = "https://gemini.google.com/app";
 const DISK_CACHE_SIZE_BYTES: &str = "268435456";
-const GPU_MEM_LIMIT_MB: &str = "128";
 const RASTER_THREADS: &str = "2";
 
 // Vulkan is incompatible with --ozone-platform=wayland in Helium 158; applied on X11 only.
@@ -49,12 +48,12 @@ const ISOLATED_DISABLE_FEATURES: &[&str] = &[
 
 // Safe passive allocator/compositor optimizations only.
 // Never enable Canvas2DHibernation*, IntensiveWakeUpThrottling, AlignWakeUps, MemoryPurgeOnFreeze,
-// or 2s V8MemoryReducerDelay: they hibernate BotGuard's offscreen 2D canvas and stall hidden
-// accounts.google.com/RotateCookies timers, causing error (1211) until the user retries 2-3 times.
+// or 2s V8MemoryReducerDelay (they cause error 1211), nor ANGLETrimMemory / ThrottleRepeatedNoDamageFrames
+// (they trigger Wayland GPU SIGTRAP crashes and frame stalls on static waiting states).
 const ISOLATED_ENABLE_FEATURES: &[&str] = &[
-    "UseZstdForParkableStrings", "ANGLETrimMemory",
+    "UseZstdForParkableStrings",
     "ReclaimOldPrepaintTiles", "ReclaimPrepaintTilesWhenIdle", "EvictionUnlocksResources",
-    "ThrottleRepeatedNoDamageFrames", "MemoryCacheIntelligentPruning",
+    "MemoryCacheIntelligentPruning",
     "PartitionAllocMemoryReclaimer", "PartitionAllocUseDenserDistribution",
     "PartitionAllocSortSmallerSlotSpanFreeLists",
 ];
@@ -487,9 +486,6 @@ fn build_direct_args(
         if !merger.has_prefix("--disk-cache-size=") {
             merger.push_unique(&format!("--disk-cache-size={DISK_CACHE_SIZE_BYTES}"));
         }
-        if !merger.has_prefix("--force-gpu-mem-available-mb=") {
-            merger.push_unique(&format!("--force-gpu-mem-available-mb={GPU_MEM_LIMIT_MB}"));
-        }
         if !merger.has_prefix("--gpu-rasterization-msaa-sample-count=") {
             merger.push_unique("--gpu-rasterization-msaa-sample-count=0");
         }
@@ -589,13 +585,14 @@ mod tests {
         assert!(count_prefix(&args, "--ozone-platform") == 1 && has(&args, "--ozone-platform=wayland"));
         assert!(has(&args, "--use-gl=angle") && has(&args, "--use-angle=gl-egl"));
         assert!(has(&args, "--disable-client-side-phishing-detection") && has(&args, "--disable-domain-reliability"));
-        assert!(has(&args, "--force-gpu-mem-available-mb=128") && has(&args, "--gpu-rasterization-msaa-sample-count=0") && has(&args, "--num-raster-threads=2"));
+        assert!(count_prefix(&args, "--force-gpu-mem-available-mb=") == 0 && has(&args, "--gpu-rasterization-msaa-sample-count=0") && has(&args, "--num-raster-threads=2"));
 
         assert_eq!(count_prefix(&args, "--enable-features="), 1);
         let enabled = find_prefix(&args, "--enable-features=");
         assert!(enabled.contains("CustomFeat") && !enabled.contains("Vulkan"));
         assert!(!enabled.contains("HeliumNoise") && !enabled.contains("InfiniteTabsFreezing"));
         assert!(!enabled.contains("Canvas2DHibernation") && !enabled.contains("IntensiveWakeUpThrottling"));
+        assert!(!enabled.contains("ANGLETrimMemory") && !enabled.contains("ThrottleRepeatedNoDamageFrames"));
         for feat in ISOLATED_ENABLE_FEATURES {
             assert!(enabled.contains(feat), "missing enabled feature {feat}");
         }
@@ -709,14 +706,14 @@ mod tests {
             "--use-angle=vulkan".to_string(),
             "--force-gpu-mem-available-mb=256".to_string(),
             "--js-flags=--max-semi-space-size=16".to_string(),
-            "--disable-features=ANGLETrimMemory".to_string(),
+            "--disable-features=UseZstdForParkableStrings".to_string(),
         ];
         let args = build_direct_args(
             ISO_APP, conf, Path::new(EXT_PATH), Path::new(PROF_PATH), true, PortalTheme::Dark, true,
         );
         assert!(has(&args, "--use-angle=vulkan") && !has(&args, "--use-angle=gl-egl"));
         assert!(has(&args, "--force-gpu-mem-available-mb=256") && has(&args, "--js-flags=--max-semi-space-size=16"));
-        assert!(!find_prefix(&args, "--enable-features=").contains("ANGLETrimMemory"));
+        assert!(!find_prefix(&args, "--enable-features=").contains("UseZstdForParkableStrings"));
     }
 
     #[test]

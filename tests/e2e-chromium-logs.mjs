@@ -132,8 +132,8 @@ async function main() {
     await cdp.send('Log.enable', {}, sid).catch(() => {});
     await new Promise((r) => setTimeout(r, 500));
 
-    // Check chrome stderr did not report manifest/DNR load errors for our extension
-    assert.ok(!/Could not load extension|Invalid value for 'declarative_net_request'/i.test(stderr), `Extension load error in stderr:\n${stderr}`);
+    // Check chrome stderr did not report manifest/DNR/SW load errors for our extension
+    assert.ok(!/Could not load extension|Invalid value for 'declarative_net_request'|DidStartWorkerFail/i.test(stderr), `Extension load error in stderr:\n${stderr}`);
     assert.equal(errors.length, 0, `Unexpected browser errors:\n${errors.join('\n')}`);
     console.log('GeminiLite E2E extension load & logs check PASSED (0 exceptions, 0 console/DNR errors).');
   } finally {
