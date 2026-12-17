@@ -21,6 +21,7 @@
     cachedHeader: null,
     cachedInputEl: null,
     cachedInputParent: null,
+    mainObs: null,
     scopedTextObs: null
   };
 
@@ -30,8 +31,11 @@
   const disclaimerSigCache = new WeakMap();
   const menuSigCache = new WeakMap();
   const observedTextRoots = new WeakSet();
+  const observedSpine = new WeakSet();
+  const observedSubtrees = new WeakSet();
   const descStack = [];
   const navStack = [];
+  const spineStack = [];
 
   const NAV_ROOT_TAGS = new Set(["BARD-SIDENAV", "SIDE-NAVIGATION-V2", "MAT-SIDENAV", "NAV"]);
   const HEADER_TAGS = new Set(["HEADER", "TOP-BAR-ACTIONS"]);
@@ -58,6 +62,7 @@
     "RESPONSE-CONTAINER", "MARKDOWN", "CODE-BLOCK", "XAP-CODE-EDITOR", "PRE",
     "RICH-TEXTAREA", "MODEL-THOUGHTS", "THINKING-CARD", "STRUCTURED-CONTENT-CONTAINER",
     "USER-QUERY-CONTENT", "RESPONSE-ELEMENT", "MESSAGE-ACTIONS", "TABLE-BLOCK",
+    "BARD-AVATAR", "LOTTIE-ANIMATION", "GENERATED-IMAGE", "GENERATED-VIDEO", "SINGLE-IMAGE",
     "MATH", "CANVAS", "AUDIO", "VIDEO", "IFRAME",
     "HEAD", "NOSCRIPT", "TEMPLATE", "TITLE", "BASE",
     "SCRIPT", "STYLE", "SVG", "LINK", "META"
@@ -235,6 +240,13 @@
     return btn;
   }
 
+  const ATTR_FILTER = [
+    "href", "routerlink", "ng-reflect-router-link", "aria-label", "data-test-id",
+    "fonticon", "data-mat-icon-name", "svgicon", "icon", "mattooltip", "title"
+  ];
+  const SPINE_OBS_OPTS = { childList: true, attributes: true, attributeFilter: ATTR_FILTER };
+  const SUBTREE_OBS_OPTS = { childList: true, subtree: true, attributes: true, attributeFilter: ATTR_FILTER };
+
   function observeTextRoot(el) {
     const obs = state.scopedTextObs;
     if (!obs || !el || el.nodeType !== 1 || observedTextRoots.has(el)) return;
@@ -242,6 +254,55 @@
     try {
       obs.observe(el, { characterData: true, subtree: true });
     } catch (_) {}
+  }
+
+  function observeSubtree(el) {
+    const obs = state.mainObs;
+    if (!obs || !el || el.nodeType !== 1 || observedSubtrees.has(el)) return;
+    observedSubtrees.add(el);
+    observedSpine.add(el);
+    try {
+      obs.observe(el, SUBTREE_OBS_OPTS);
+    } catch (_) {}
+  }
+
+  const isZoneSubtreeRoot = (el) =>
+    isNavRoot(el) || isHeaderEl(el) || hasClass(el, "cdk-overlay-container") || isMenuPanel(el);
+
+  const isSpineStopNode = (el) => isSkipNode(el) || el.tagName === "INPUT-AREA-V2";
+
+  // Attach shallow childList/attribute observers only to structural shell nodes,
+  // stopping strictly before chat/streaming subtrees (infinite-scroller, model-response,
+  // markdown, input-area-v2) so Blink delivers 0 MutationRecords during AI token streaming.
+  function attachShellObservers(root) {
+    const obs = state.mainObs;
+    if (!obs || !root || root.nodeType !== 1) return;
+    spineStack.length = 0;
+    spineStack.push(root);
+    let budget = 256;
+    try {
+      while (spineStack.length > 0 && --budget >= 0) {
+        const el = spineStack.pop();
+        if (!el || el.nodeType !== 1 || isHidden(el) || isSpineStopNode(el) || observedSubtrees.has(el)) continue;
+        if (isZoneSubtreeRoot(el)) {
+          observeSubtree(el);
+          continue;
+        }
+        if (!observedSpine.has(el)) {
+          observedSpine.add(el);
+          try {
+            obs.observe(el, SPINE_OBS_OPTS);
+          } catch (_) {}
+        }
+        for (let c = el.lastElementChild; c; c = c.previousElementSibling) {
+          if (!observedSubtrees.has(c) && !isHidden(c) && !isSpineStopNode(c)) {
+            spineStack.push(c);
+          }
+        }
+      }
+    } finally {
+      spineStack.length = 0;
+    }
   }
 
   function isDisclaimerNode(el) {
@@ -625,7 +686,7 @@
       state.cachedOverlay = document.querySelector(".cdk-overlay-container");
     }
     const overlay = state.cachedOverlay;
-    if (overlay) observeTextRoot(overlay);
+    if (overlay) { observeSubtree(overlay); observeTextRoot(overlay); }
     const panels = overlay
       ? overlay.childElementCount === 0
         ? null
@@ -723,6 +784,7 @@
     state.cachedInputParent = container;
 
     for (let hop = 0; hop < 3 && container && container.nodeType === 1; hop++) {
+      attachShellObservers(container);
       const tag = container.tagName;
       scanDisclaimerSiblings(container, child, tag === "INPUT-GRADIENT" || tag === "INPUT-CONTAINER");
       if (tag !== "INPUT-GRADIENT" && tag !== "INPUT-CONTAINER") break;
@@ -761,6 +823,7 @@
     state.cachedHeader = hdrs[0];
     for (let i = 0; i < hdrs.length; i++) {
       const hdr = hdrs[i];
+      observeSubtree(hdr);
       observeTextRoot(hdr);
       const btns = hdr.querySelectorAll("a, button");
       for (let j = 0; j < btns.length; j++) {
@@ -811,6 +874,7 @@
   function cleanAllNavs() {
     const roots = topLevelNodes(document.querySelectorAll(NAV_ROOT_SEL));
     for (let i = 0; i < roots.length; i++) {
+      observeSubtree(roots[i]);
       observeTextRoot(roots[i]);
       walkNav(roots[i]);
     }
@@ -835,9 +899,10 @@
     }
   }
 
-  function fullPass() {
+  function fullPass(reattach = true) {
     if (isRawUi()) return;
     domDirty = false;
+    if (reattach) attachShellObservers(docEl());
     syncSsrPlaceholder(docEl());
     cleanAllNavs();
     cleanSettingsMenus();
@@ -970,12 +1035,13 @@
           else if (n.tagName === "TEXTAREA" || n.childElementCount > 0) syncSsrPlaceholder(n);
         }
         if (hasClass(n, "cdk-overlay-container")) {
-          state.cachedOverlay = n; observeTextRoot(n); mutFlags.overlay = true; continue;
+          state.cachedOverlay = n; observeSubtree(n); observeTextRoot(n); mutFlags.overlay = true; continue;
         }
-        if (isMenuPanel(n)) { observeTextRoot(n); mutFlags.overlay = true; continue; }
-        if (isNavRoot(n)) { observeTextRoot(n); pushNav(n); continue; }
-        if (isHeaderEl(n)) { state.cachedHeader = n; observeTextRoot(n); pushHeader(n); continue; }
+        if (isMenuPanel(n)) { observeSubtree(n); observeTextRoot(n); mutFlags.overlay = true; continue; }
+        if (isNavRoot(n)) { observeSubtree(n); observeTextRoot(n); pushNav(n); continue; }
+        if (isHeaderEl(n)) { state.cachedHeader = n; observeSubtree(n); observeTextRoot(n); pushHeader(n); continue; }
         if (isDisclaimerNode(n)) { hideEl(n); continue; }
+        attachShellObservers(n);
         if (n.childElementCount === 0) {
           if (INPUT_TAGS.has(n.tagName)) mutFlags.disclaimer = true;
           continue;
@@ -985,12 +1051,12 @@
         const rawNavs = n.querySelectorAll(NAV_ROOT_SEL);
         if (rawNavs.length > 0) {
           const navs = topLevelNodes(rawNavs);
-          for (let k = 0; k < navs.length; k++) { observeTextRoot(navs[k]); pushNav(navs[k]); }
+          for (let k = 0; k < navs.length; k++) { observeSubtree(navs[k]); observeTextRoot(navs[k]); pushNav(navs[k]); }
         }
         const rawHdrs = n.querySelectorAll(HEADER_SEL);
         if (rawHdrs.length > 0) {
           const hdrs = topLevelNodes(rawHdrs);
-          for (let k = 0; k < hdrs.length; k++) { observeTextRoot(hdrs[k]); pushHeader(hdrs[k]); }
+          for (let k = 0; k < hdrs.length; k++) { observeSubtree(hdrs[k]); observeTextRoot(hdrs[k]); pushHeader(hdrs[k]); }
         }
 
         if (
@@ -1124,16 +1190,9 @@
     };
 
     const obs = new MutationObserver(onMutations);
+    state.mainObs = obs;
     state.scopedTextObs = new MutationObserver(onMutations);
-    obs.observe(de, {
-      childList: true,
-      subtree: true,
-      attributes: true,
-      attributeFilter: [
-        "href", "routerlink", "ng-reflect-router-link", "aria-label", "data-test-id",
-        "fonticon", "data-mat-icon-name", "svgicon", "icon", "mattooltip", "title"
-      ]
-    });
+    attachShellObservers(de);
   }
 
   function scheduleIdlePass() {
@@ -1148,8 +1207,11 @@
     else setTimeout(run, 600);
   }
 
-  startObserver();
-  const boot = () => { startObserver(); fullPass(); scheduleIdlePass(); };
-  if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", boot, { once: true });
-  else boot();
+  const boot = (reattach) => { startObserver(); fullPass(reattach); scheduleIdlePass(); };
+  if (document.readyState === "loading") {
+    startObserver();
+    document.addEventListener("DOMContentLoaded", () => boot(true), { once: true });
+  } else {
+    boot(false);
+  }
 })();

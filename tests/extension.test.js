@@ -222,6 +222,9 @@ test("clean.css: balanced braces, strictly gl-raw-ui scoped, Dark/Light tokens &
     css.includes('input-area-v2:not(:has(rich-textarea, [contenteditable="true"]))'),
     "clean.css must hide unhydrated empty input-area-v2 to prevent startup border glitch"
   );
+  assert(css.includes("scroll-behavior: auto !important;"), "clean.css must disable smooth scroll lag during streaming");
+  assert(css.includes("& model-response, & response-container, & message-content"), "clean.css must clamp streaming response animation durations to 1ms");
+  assert(css.includes("& model-thoughts .animated-content"), "clean.css must strip reveal masks on model thoughts");
 });
 
 // ============================================================================
@@ -1298,6 +1301,21 @@ test("regressions: leaf mat-list-item & streaming ZONE_SKIP fast-path", () => {
   }
   env.observers[0].cb(records);
   assert.strictEqual(addedNodesReads, 0, "ZONE_SKIP streaming mutations must not read m.addedNodes");
+
+  // Scoped shell observer must never attach subtree:true to html/body/chat-app or observe model-response/infinite-scroller
+  const mainObserved = env.observers[0].observed;
+  assert(
+    !mainObserved.some((o) => o.target === html && o.config && o.config.subtree === true),
+    "html must never be observed with subtree:true (causes Blink MutationRecord storm during AI streaming)"
+  );
+  assert(
+    !mainObserved.some((o) => o.target === turn || o.target === para || o.target.tagName === "MODEL-RESPONSE"),
+    "streaming chat turns and model-response subtrees must never be observed"
+  );
+  assert(
+    mainObserved.some((o) => o.target === sidenav && o.config && o.config.subtree === true),
+    "bard-sidenav zone must keep subtree observation"
+  );
 });
 
 console.log(`All ${passed} extension tests passed.`);

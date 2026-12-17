@@ -316,6 +316,12 @@ html:not(.gl-raw-ui) {
 
   & .chat-container, & .send-button-container, & .initial-input-area-container, & input-area-v2,
   & .input-area-container, & .text-input-field, & .lm-input-redesign, & model-response-content,
+  & model-response, & response-container, & message-content, & structured-content-container,
+  & markdown, & model-thoughts, & thinking-card, & response-element, & code-block, & table-block,
+  & .markdown, & .markdown-main-panel, & .response-container-content, & .response-content,
+  & .model-response-text, & .thoughts-content, & .thoughts-wrapper, & .thoughts-header,
+  & .thinking-container, & .response-streaming, & .streaming, & .streaming-text,
+  & .show-text-animation, & .animated-content, & .word-fade-in, & .fade-in, & .text-reveal,
   & .modular-zero-state-container, & .assistant-messages-primary-container, & .response-footer,
   & .lm-input-redesign.animate-height-collapse, & .text-input-field_textarea-inner,
   & .text-input-field_textarea-wrapper.fullscreen, & .text-input-field_textarea-wrapper.pre-fullscreen,
@@ -351,7 +357,12 @@ html:not(.gl-raw-ui) {
   }
 
   & .thinking-container .animated-content,
+  & .show-text-animation,
   & .show-text-animation .animated-content,
+  & .model-response-text .animated-content,
+  & model-thoughts .animated-content,
+  & message-content .animated-content,
+  & response-container .animated-content,
   & .gpi-static-text-loader-container .animated-content,
   & .banner-container,
   & .left-column:has(> [lottie-animation]) + .mid-column {
@@ -366,6 +377,8 @@ html:not(.gl-raw-ui) {
   }
 
   & .gem-shimmer-active::before,
+  & generated-image .loader.animate::before, & generated-video .loader.animate::before,
+  & .generated-images-container.loader-grid.animate::before, & .image-gallery.loader-grid.animate::before,
   & .turn-navigation-skeleton-shimmer, & .turn-navigation-loaded-fade-in,
   & .ghost-line, & .ghost-bar, & .island-skeleton-bar,
   & .svg-preview.loading, & .animated-line-inner, & .pending-conversation-animation,
@@ -392,13 +405,16 @@ html:not(.gl-raw-ui) {
 
   & infinite-scroller, & .sidenav-with-history-container .chat-history, & .chat-container, & bard-sidenav-content {
     overscroll-behavior: contain;
+    scroll-behavior: auto !important;
   }
 
   & bard-sidenav, & .sidenav-with-history-container, & .sidenav-with-history-container .chat-history,
-  & infinite-scroller, & gem-nav-list-item, & code-block,
+  & infinite-scroller, & gem-nav-list-item, & code-block, & table-block,
+  & user-query, & model-thoughts, & thinking-card, & response-footer, & message-actions,
+  & structured-content-container, & .thoughts-content,
   & :is(model-response, message-content) pre, & :is(model-response, message-content) table {
     contain: layout style;
   }
 
-  & bard-sidenav-content, & model-response, & user-query { contain: style; }
+  & bard-sidenav-content, & model-response { contain: style; }
 }

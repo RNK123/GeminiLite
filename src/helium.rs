@@ -13,7 +13,7 @@ const HELIUM_WRAPPER: &str = "/opt/helium-browser-bin/helium-wrapper";
 const SYS_FLAGS_CONF: &str = "/etc/helium-browser-flags.conf";
 const GEMINI_URL: &str = "https://gemini.google.com/app";
 const DISK_CACHE_SIZE_BYTES: &str = "268435456";
-const RASTER_THREADS: &str = "2";
+const RASTER_THREADS: &str = "4";
 
 // Vulkan is incompatible with --ozone-platform=wayland in Helium 158; applied on X11 only.
 const GPU_FEATURES: &[&str] = &["Vulkan", "DefaultANGLEVulkan", "VulkanFromANGLE"];
@@ -42,20 +42,18 @@ const ISOLATED_DISABLE_FEATURES: &[&str] = &[
     "HeavyAdIntervention", "PreloadMediaEngagementData", "LensOverlay", "GlobalMediaControls",
     "TabHoverCardImages", "TabSearchFuzzySearch", "SafetyHub", "ShoppingList", "HistoryEmbeddings",
     "Compose", "WallpaperSearch", "Glic", "HistoryClusters", "SegmentationPlatform",
-    "PartitionAllocLargeThreadCacheSize", "PartitionAllocLargeEmptySlotSpanRing",
     "AttributionReporting", "BrowsingTopics", "Fledge", "InterestGroupStorage",
 ];
 
-// Safe passive allocator/compositor optimizations only.
-// Never enable Canvas2DHibernation*, IntensiveWakeUpThrottling, AlignWakeUps, MemoryPurgeOnFreeze,
+// Safe passive idle reclaimers only — never throttle hot PartitionAlloc thread caches/rings
+// or compress active Blink strings with Zstd (adds main-thread latency during AI streaming),
+// never enable Canvas2DHibernation*, IntensiveWakeUpThrottling, AlignWakeUps, MemoryPurgeOnFreeze,
 // or 2s V8MemoryReducerDelay (they cause error 1211), nor ANGLETrimMemory / ThrottleRepeatedNoDamageFrames
 // (they trigger Wayland GPU SIGTRAP crashes and frame stalls on static waiting states).
 const ISOLATED_ENABLE_FEATURES: &[&str] = &[
-    "UseZstdForParkableStrings",
     "ReclaimOldPrepaintTiles", "ReclaimPrepaintTilesWhenIdle", "EvictionUnlocksResources",
     "MemoryCacheIntelligentPruning",
-    "PartitionAllocMemoryReclaimer", "PartitionAllocUseDenserDistribution",
-    "PartitionAllocSortSmallerSlotSpanFreeLists",
+    "PartitionAllocMemoryReclaimer",
 ];
 
 // Keep the single dedicated Gemini tab unthrottled when minimized/occluded via Meta+G (--toggle)
@@ -585,7 +583,7 @@ mod tests {
         assert!(count_prefix(&args, "--ozone-platform") == 1 && has(&args, "--ozone-platform=wayland"));
         assert!(has(&args, "--use-gl=angle") && has(&args, "--use-angle=gl-egl"));
         assert!(has(&args, "--disable-client-side-phishing-detection") && has(&args, "--disable-domain-reliability"));
-        assert!(count_prefix(&args, "--force-gpu-mem-available-mb=") == 0 && has(&args, "--gpu-rasterization-msaa-sample-count=0") && has(&args, "--num-raster-threads=2"));
+        assert!(count_prefix(&args, "--force-gpu-mem-available-mb=") == 0 && has(&args, "--gpu-rasterization-msaa-sample-count=0") && has(&args, "--num-raster-threads=4"));
 
         assert_eq!(count_prefix(&args, "--enable-features="), 1);
         let enabled = find_prefix(&args, "--enable-features=");
@@ -593,6 +591,7 @@ mod tests {
         assert!(!enabled.contains("HeliumNoise") && !enabled.contains("InfiniteTabsFreezing"));
         assert!(!enabled.contains("Canvas2DHibernation") && !enabled.contains("IntensiveWakeUpThrottling"));
         assert!(!enabled.contains("ANGLETrimMemory") && !enabled.contains("ThrottleRepeatedNoDamageFrames"));
+        assert!(!enabled.contains("UseZstdForParkableStrings") && !enabled.contains("PartitionAllocSortSmallerSlotSpanFreeLists"));
         for feat in ISOLATED_ENABLE_FEATURES {
             assert!(enabled.contains(feat), "missing enabled feature {feat}");
         }
@@ -607,6 +606,7 @@ mod tests {
         ] {
             assert!(disabled.contains(must_have), "missing {must_have}");
         }
+        assert!(!disabled.contains("PartitionAllocLargeThreadCacheSize") && !disabled.contains("PartitionAllocLargeEmptySlotSpanRing"));
         assert!(!disabled.contains("MemoryCacheStrongReference") && !disabled.contains("NetworkServiceOutOfProcess") && !disabled.contains("AudioServiceOutOfProcess"));
         for feat in ISOLATED_DISABLE_FEATURES {
             assert!(disabled.contains(feat), "missing disabled feature {feat}");
@@ -706,14 +706,14 @@ mod tests {
             "--use-angle=vulkan".to_string(),
             "--force-gpu-mem-available-mb=256".to_string(),
             "--js-flags=--max-semi-space-size=16".to_string(),
-            "--disable-features=UseZstdForParkableStrings".to_string(),
+            "--disable-features=MemoryCacheIntelligentPruning".to_string(),
         ];
         let args = build_direct_args(
             ISO_APP, conf, Path::new(EXT_PATH), Path::new(PROF_PATH), true, PortalTheme::Dark, true,
         );
         assert!(has(&args, "--use-angle=vulkan") && !has(&args, "--use-angle=gl-egl"));
         assert!(has(&args, "--force-gpu-mem-available-mb=256") && has(&args, "--js-flags=--max-semi-space-size=16"));
-        assert!(!find_prefix(&args, "--enable-features=").contains("UseZstdForParkableStrings"));
+        assert!(!find_prefix(&args, "--enable-features=").contains("MemoryCacheIntelligentPruning"));
     }
 
     #[test]
