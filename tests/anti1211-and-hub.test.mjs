@@ -230,7 +230,7 @@ test("Rust launcher invariants: zero dependencies, all src/*.rs < 770 lines, ant
     "cookie_controls_mode",
     "helium_noise_enabled",
     "network_prediction_options",
-    ".gl-anti1211-v3",
+    ".gl-sw-reset-v4",
   ]) {
     assert.ok(prefsRs.includes(needle), `src/prefs.rs missing ${needle}`);
   }
