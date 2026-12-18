@@ -60,11 +60,11 @@ fn runtime_dir() -> PathBuf {
     PathBuf::from("/tmp")
 }
 
-fn build_action_js(action: Action, on_done_js: &str) -> String {
+fn build_action_js(action: Action, unique_name: &str) -> String {
     format!(
-        r#"(function(){{var wins=workspace.windowList(),target=null;for(var i=0;i<wins.length;i++){{var w=wins[i],df=w.desktopFileName;if(df&&df.toLowerCase()==="gemini-lite"){{target=w;break;}}var rc=w.resourceClass;if(rc){{var rcl=rc.toLowerCase();if(rcl==="gemini-lite"||rcl.indexOf("gemini.google.com")!==-1){{target=w;break;}}}}var rn=w.resourceName;if(rn){{var rnl=rn.toLowerCase();if(rnl==="gemini-lite"||rnl.indexOf("gemini.google.com")!==-1){{target=w;break;}}}}}}var found=false;if(target){{found=true;var action="{}";if(action==="close"){{target.closeWindow();}}else if(action==="toggle"&&workspace.activeWindow===target&&!target.minimized){{target.minimized=true;}}else{{target.minimized=false;workspace.activeWindow=target;}}}}{}}})();"#,
+        r#"(function(){{var wins=workspace.windowList(),target=null;for(var i=0;i<wins.length;i++){{var w=wins[i],df=w.desktopFileName;if(df&&df.toLowerCase()==="gemini-lite"){{target=w;break;}}var rc=w.resourceClass;if(rc){{var rcl=rc.toLowerCase();if(rcl==="gemini-lite"||rcl.indexOf("gemini.google.com")!==-1){{target=w;break;}}}}var rn=w.resourceName;if(rn){{var rnl=rn.toLowerCase();if(rnl==="gemini-lite"||rnl.indexOf("gemini.google.com")!==-1){{target=w;break;}}}}}}var found=false;if(target){{found=true;var action="{}";if(action==="close"){{target.closeWindow();}}else if(action==="toggle"&&workspace.activeWindow===target&&!target.minimized){{target.minimized=true;}}else{{target.minimized=false;workspace.activeWindow=target;}}}}callDBus("{}","/gl","org.gl.R","Done",found);}})();"#,
         action.as_str(),
-        on_done_js
+        unique_name
     )
 }
 
@@ -81,11 +81,10 @@ fn parse_done_callback(msg: &DBusMsg) -> Option<(bool, Option<(u32, String)>)> {
 }
 
 fn execute_script_dbus(conn: &mut DBusConn, plugin: &str, js: &str) -> Option<bool> {
-    let script_path = runtime_dir().join(format!("{plugin}.js"));
-    let _guard = TempFileGuard(script_path.clone());
-    fs::write(&script_path, js).ok()?;
+    let guard = TempFileGuard(runtime_dir().join(format!("{plugin}.js")));
+    fs::write(&guard.0, js).ok()?;
 
-    let script_path_str = script_path.to_str()?;
+    let script_path_str = guard.0.to_str()?;
     let mut load_body = Vec::with_capacity(script_path_str.len() + plugin.len() + 16);
     enc_str(&mut load_body, script_path_str);
     enc_str(&mut load_body, plugin);
@@ -170,11 +169,7 @@ fn execute_script_dbus(conn: &mut DBusConn, plugin: &str, js: &str) -> Option<bo
 fn run_action_dbus(action: Action, query_portal_on_miss: bool) -> Option<ActionOutcome> {
     let mut conn = DBusConn::connect()?;
     let plugin = format!("gemini_lite_{}", std::process::id());
-    let callback_js = format!(
-        r#"callDBus("{}","/gl","org.gl.R","Done",found);"#,
-        conn.unique_name()
-    );
-    let js = build_action_js(action, &callback_js);
+    let js = build_action_js(action, conn.unique_name());
     let handled = execute_script_dbus(&mut conn, &plugin, &js)?;
     let portal_theme = (!handled && query_portal_on_miss).then(|| conn.query_portal_theme());
     Some(ActionOutcome {
@@ -189,11 +184,11 @@ mod tests {
 
     #[test]
     fn test_kwin_js_contains_matchers() {
-        let js = build_action_js(Action::Toggle, "/* done */");
+        let js = build_action_js(Action::Toggle, ":1.42");
         assert!(js.contains("gemini.google.com"));
         assert!(js.contains("gemini-lite"));
         assert!(js.contains(r#"var action="toggle";"#));
-        assert!(js.contains("/* done */"));
+        assert!(js.contains(r#"callDBus(":1.42","/gl","org.gl.R","Done",found);"#));
     }
 
     #[test]

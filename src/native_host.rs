@@ -1,15 +1,14 @@
+use std::borrow::Cow;
 use std::env;
 use std::fs;
 use std::io::{self, Read, Write};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, Stdio};
 
 use crate::diag;
 
 pub const HOST_NAME: &str = "com.geminilite.opener";
-#[allow(dead_code)]
-pub const EXTENSION_ID: &str = "hgnhmoommlnhfljgoijnplbefookaepa";
 pub const ALLOWED_ORIGIN: &str = "chrome-extension://hgnhmoommlnhfljgoijnplbefookaepa/";
 
 const MAX_FRAME_LEN: usize = 64 * 1024;
@@ -100,11 +99,11 @@ pub fn validate_external_url(raw: &str) -> Result<&str, &'static str> {
     Ok(raw)
 }
 
-fn read_frame<R: Read>(reader: &mut R) -> io::Result<Option<Vec<u8>>> {
+fn read_frame<R: Read>(reader: &mut R, buf: &mut Vec<u8>) -> io::Result<bool> {
     let mut len_buf = [0u8; 4];
     match reader.read_exact(&mut len_buf) {
         Ok(()) => {}
-        Err(err) if err.kind() == io::ErrorKind::UnexpectedEof => return Ok(None),
+        Err(err) if err.kind() == io::ErrorKind::UnexpectedEof => return Ok(false),
         Err(err) => return Err(err),
     }
     let len = u32::from_le_bytes(len_buf) as usize;
@@ -114,9 +113,9 @@ fn read_frame<R: Read>(reader: &mut R) -> io::Result<Option<Vec<u8>>> {
             "invalid native messaging frame length",
         ));
     }
-    let mut payload = vec![0u8; len];
-    reader.read_exact(&mut payload)?;
-    Ok(Some(payload))
+    buf.resize(len, 0);
+    reader.read_exact(buf)?;
+    Ok(true)
 }
 
 fn write_frame<W: Write>(writer: &mut W, json: &str) -> io::Result<()> {
@@ -144,53 +143,61 @@ fn parse_json_string(bytes: &[u8], start: usize) -> Option<(String, usize)> {
     let mut i = start + 1;
     let mut out = String::with_capacity(64);
     while i < bytes.len() {
-        let b = bytes[i];
-        if b == b'"' {
-            return Some((out, i + 1));
-        }
-        if b == b'\\' {
-            i += 1;
-            let esc = *bytes.get(i)?;
-            match esc {
-                b'"' => out.push('"'),
-                b'\\' => out.push('\\'),
-                b'/' => out.push('/'),
-                b'b' => out.push('\u{0008}'),
-                b'f' => out.push('\u{000c}'),
-                b'n' => out.push('\n'),
-                b'r' => out.push('\r'),
-                b't' => out.push('\t'),
-                b'u' => {
-                    let code = parse_hex_u16(bytes, i + 1)?;
-                    if (0xD800..=0xDBFF).contains(&code) {
-                        if bytes.get(i + 5) != Some(&b'\\') || bytes.get(i + 6) != Some(&b'u') {
-                            return None;
-                        }
-                        let low = parse_hex_u16(bytes, i + 7)?;
-                        if !(0xDC00..=0xDFFF).contains(&low) {
-                            return None;
-                        }
-                        let combined = 0x10000
-                            + ((u32::from(code - 0xD800) << 10) | u32::from(low - 0xDC00));
-                        out.push(char::from_u32(combined)?);
-                        i += 10;
-                    } else {
-                        out.push(char::from_u32(u32::from(code))?);
-                        i += 4;
-                    }
-                }
-                _ => return None,
+        let run_start = i;
+        while i < bytes.len() {
+            let b = bytes[i];
+            if b == b'"' || b == b'\\' {
+                break;
+            }
+            if b < 0x20 {
+                return None;
             }
             i += 1;
-            continue;
         }
-        if b < 0x20 {
+        if i > run_start {
+            let s = std::str::from_utf8(&bytes[run_start..i]).ok()?;
+            out.push_str(s);
+        }
+        if i >= bytes.len() {
             return None;
         }
-        let rest = std::str::from_utf8(&bytes[i..]).ok()?;
-        let ch = rest.chars().next()?;
-        out.push(ch);
-        i += ch.len_utf8();
+        if bytes[i] == b'"' {
+            return Some((out, i + 1));
+        }
+        // bytes[i] == b'\\'
+        i += 1;
+        let esc = *bytes.get(i)?;
+        match esc {
+            b'"' => out.push('"'),
+            b'\\' => out.push('\\'),
+            b'/' => out.push('/'),
+            b'b' => out.push('\u{0008}'),
+            b'f' => out.push('\u{000c}'),
+            b'n' => out.push('\n'),
+            b'r' => out.push('\r'),
+            b't' => out.push('\t'),
+            b'u' => {
+                let code = parse_hex_u16(bytes, i + 1)?;
+                if (0xD800..=0xDBFF).contains(&code) {
+                    if bytes.get(i + 5) != Some(&b'\\') || bytes.get(i + 6) != Some(&b'u') {
+                        return None;
+                    }
+                    let low = parse_hex_u16(bytes, i + 7)?;
+                    if !(0xDC00..=0xDFFF).contains(&low) {
+                        return None;
+                    }
+                    let combined = 0x10000
+                        + ((u32::from(code - 0xD800) << 10) | u32::from(low - 0xDC00));
+                    out.push(char::from_u32(combined)?);
+                    i += 10;
+                } else {
+                    out.push(char::from_u32(u32::from(code))?);
+                    i += 4;
+                }
+            }
+            _ => return None,
+        }
+        i += 1;
     }
     None
 }
@@ -238,8 +245,7 @@ pub fn sanitize_ld_library_path(raw: Option<&str>) -> Option<String> {
     }
 }
 
-pub fn open_url_in_default_browser(url: &str) -> Result<(), String> {
-    let clean_ld = sanitize_ld_library_path(env::var("LD_LIBRARY_PATH").ok().as_deref());
+pub fn open_url_in_default_browser(url: &str, clean_ld: Option<&str>) -> Result<Child, String> {
     let candidates: &[(&str, &[&str])] = &[
         ("xdg-open", &[]),
         ("/usr/bin/xdg-open", &[]),
@@ -259,7 +265,7 @@ pub fn open_url_in_default_browser(url: &str) -> Result<(), String> {
             .env_remove("CHROME_VERSION_EXTRA")
             .env_remove("CHROME_DESKTOP")
             .process_group(0);
-        match &clean_ld {
+        match clean_ld {
             Some(ld) => {
                 cmd.env("LD_LIBRARY_PATH", ld);
             }
@@ -268,12 +274,7 @@ pub fn open_url_in_default_browser(url: &str) -> Result<(), String> {
             }
         }
         match cmd.spawn() {
-            Ok(mut child) => {
-                std::thread::spawn(move || {
-                    let _ = child.wait();
-                });
-                return Ok(());
-            }
+            Ok(child) => return Ok(child),
             Err(err) => last_err = Some(format!("{bin}: {err}")),
         }
     }
@@ -284,34 +285,58 @@ pub fn open_url_in_default_browser(url: &str) -> Result<(), String> {
 pub fn run_native_host(data_dir: &Path) -> i32 {
     let stdin = io::stdin();
     let stdout = io::stdout();
-    let mut reader = io::BufReader::new(stdin.lock());
-    let mut writer = io::BufWriter::new(stdout.lock());
+    let mut reader = io::BufReader::with_capacity(1024, stdin.lock());
+    let mut writer = stdout.lock();
+    let clean_ld = sanitize_ld_library_path(env::var("LD_LIBRARY_PATH").ok().as_deref());
+    let mut children: Vec<Child> = Vec::new();
+    let mut frame = Vec::with_capacity(256);
 
     loop {
-        let frame = match read_frame(&mut reader) {
-            Ok(Some(frame)) => frame,
-            Ok(None) => return 0,
+        children.retain_mut(|c| matches!(c.try_wait(), Ok(None)));
+
+        match read_frame(&mut reader, &mut frame) {
+            Ok(true) => {}
+            Ok(false) => {
+                children.retain_mut(|c| matches!(c.try_wait(), Ok(None)));
+                return 0;
+            }
             Err(err) => {
+                children.retain_mut(|c| matches!(c.try_wait(), Ok(None)));
                 diag::append_entry(data_dir, "ERROR", "native-host", &err.to_string());
                 return 1;
             }
-        };
+        }
 
-        let response = match extract_url_field(&frame) {
+        let response: Cow<'static, str> = match extract_url_field(&frame) {
             Some(url) => match validate_external_url(&url) {
-                Ok(valid_url) => match open_url_in_default_browser(valid_url) {
-                    Ok(()) => "{\"ok\":true}".to_string(),
+                Ok(valid_url) => match open_url_in_default_browser(valid_url, clean_ld.as_deref()) {
+                    Ok(child) => {
+                        children.push(child);
+                        Cow::Borrowed("{\"ok\":true}")
+                    }
                     Err(err) => {
                         diag::append_entry(data_dir, "ERROR", "native-host", &err);
-                        format!("{{\"ok\":false,\"error\":\"{}\"}}", json_escape(&err))
+                        Cow::Owned(format!(
+                            "{{\"ok\":false,\"error\":\"{}\"}}",
+                            json_escape(&err)
+                        ))
                     }
                 },
-                Err(reason) => format!("{{\"ok\":false,\"error\":\"{}\"}}", json_escape(reason)),
+                Err(reason) => Cow::Owned(format!(
+                    "{{\"ok\":false,\"error\":\"{}\"}}",
+                    json_escape(reason)
+                )),
             },
-            None => "{\"ok\":false,\"error\":\"missing url\"}".to_string(),
+            None => Cow::Borrowed("{\"ok\":false,\"error\":\"missing url\"}"),
         };
 
+        if frame.capacity() > 1024 {
+            frame.clear();
+            frame.shrink_to(1024);
+        }
+
         if let Err(err) = write_frame(&mut writer, &response) {
+            children.retain_mut(|c| matches!(c.try_wait(), Ok(None)));
             diag::append_entry(data_dir, "ERROR", "native-host", &err.to_string());
             return 1;
         }
@@ -359,18 +384,36 @@ mod tests {
             extract_url_field(br#"{"url":"https://a.test/\uD83D\uDE80"}"#).as_deref(),
             Some("https://a.test/🚀")
         );
+        assert_eq!(
+            extract_url_field("{\"url\":\"https://exämple.test/café/🚀\"}".as_bytes()).as_deref(),
+            Some("https://exämple.test/café/🚀")
+        );
+        assert_eq!(extract_url_field(b"{\"url\":\"https://a.test/\xff\"}"), None);
+        assert_eq!(extract_url_field(b"{\"url\":\"https://a.test/\n\"}"), None);
         assert_eq!(extract_url_field(br#"{"other":"x"}"#), None);
         assert_eq!(extract_url_field(br#"not json"#), None);
     }
 
     #[test]
-    fn test_frame_roundtrip() {
+    fn test_frame_roundtrip_and_reuse() {
         let mut buf = Vec::new();
         write_frame(&mut buf, r#"{"ok":true}"#).unwrap();
+        let large = format!(r#"{{"url":"https://example.com/{}"}}"#, "a".repeat(2048));
+        write_frame(&mut buf, &large).unwrap();
         let mut cursor = Cursor::new(buf);
-        let frame = read_frame(&mut cursor).unwrap().unwrap();
+        let mut frame = Vec::with_capacity(256);
+
+        assert!(read_frame(&mut cursor, &mut frame).unwrap());
         assert_eq!(frame, br#"{"ok":true}"#);
-        assert_eq!(read_frame(&mut cursor).unwrap(), None);
+
+        assert!(read_frame(&mut cursor, &mut frame).unwrap());
+        assert_eq!(frame, large.as_bytes());
+        assert!(frame.capacity() > 1024);
+        frame.clear();
+        frame.shrink_to(1024);
+        assert!(frame.capacity() <= 1024);
+
+        assert!(!read_frame(&mut cursor, &mut frame).unwrap());
     }
 
     #[test]

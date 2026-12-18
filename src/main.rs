@@ -143,15 +143,12 @@ fn parse_args<I: IntoIterator<Item = String>>(args: I) -> Result<CliAction, Stri
 }
 
 fn main() {
-    let data = data_dir();
-    let ext = data.join("extension");
-    let profile = data.join("profile");
-    diag::install_panic_hook(data.clone());
     match parse_args(env::args().skip(1)) {
         Ok(CliAction::Help) => print_usage(),
         Ok(CliAction::Version) => println!("GeminiLite {}", VERSION),
-        Ok(CliAction::ExtensionPath) => println!("{}", ext.display()),
+        Ok(CliAction::ExtensionPath) => println!("{}", data_dir().join("extension").display()),
         Ok(CliAction::Logs) => {
+            let data = data_dir();
             let lines = diag::read_recent(&data, 50);
             if lines.is_empty() {
                 println!(
@@ -165,16 +162,27 @@ fn main() {
             }
         }
         Ok(CliAction::NativeHost) => {
+            let data = data_dir();
+            diag::install_panic_hook(data.clone());
             std::process::exit(native_host::run_native_host(&data));
         }
         Ok(CliAction::InstallNativeHost) => {
+            let data = data_dir();
+            diag::install_panic_hook(data.clone());
+            let profile = data.join("profile");
             prefs::prepare_isolated_profile(&profile);
             native_host::install_manifests(&profile);
         }
         Ok(CliAction::Close) => {
             let _ = kwin::run_action(Action::Close, false);
         }
-        Ok(CliAction::Launch(mode)) => helium::launch(mode, &ext, &profile, None),
+        Ok(CliAction::Launch(mode)) => {
+            let data = data_dir();
+            diag::install_panic_hook(data.clone());
+            let ext = data.join("extension");
+            let profile = data.join("profile");
+            helium::launch(mode, &ext, &profile, None);
+        }
         Ok(act @ (CliAction::Toggle(_) | CliAction::FocusOrLaunch(_))) => {
             let (kwin_act, mode) = match act {
                 CliAction::Toggle(mode) => (Action::Toggle, mode),
@@ -183,6 +191,10 @@ fn main() {
             };
             let outcome = kwin::run_action(kwin_act, mode.isolated);
             if !outcome.handled {
+                let data = data_dir();
+                diag::install_panic_hook(data.clone());
+                let ext = data.join("extension");
+                let profile = data.join("profile");
                 helium::launch(mode, &ext, &profile, outcome.portal_theme);
             }
         }

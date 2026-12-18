@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::env;
 use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
@@ -72,7 +73,7 @@ impl DBusMsg {
 
     fn body_str(&self) -> Option<String> {
         let (s, _) = dec_str(&self.body, 0)?;
-        Some(s)
+        Some(s.to_owned())
     }
 
     fn body_portal_color_scheme(&self) -> Option<u32> {
@@ -105,6 +106,7 @@ pub struct DBusConn {
     reader: BufReader<UnixStream>,
     next_serial: u32,
     unique_name: String,
+    fields_buf: Vec<u8>,
 }
 
 #[inline]
@@ -154,12 +156,12 @@ fn enc_hdr_u32(fields: &mut Vec<u8>, code: u8, val: u32) {
     fields.extend_from_slice(&val.to_ne_bytes());
 }
 
-fn dec_str(buf: &[u8], offset: usize) -> Option<(String, usize)> {
+fn dec_str(buf: &[u8], offset: usize) -> Option<(&str, usize)> {
     let p = align_up(offset, 4);
     let len = u32::from_ne_bytes(buf.get(p..p + 4)?.try_into().ok()?) as usize;
     let s_start = p + 4;
     let s_end = s_start.checked_add(len)?;
-    let s = std::str::from_utf8(buf.get(s_start..s_end)?).ok()?.to_string();
+    let s = std::str::from_utf8(buf.get(s_start..s_end)?).ok()?;
     if *buf.get(s_end)? != 0 {
         return None;
     }
@@ -182,23 +184,27 @@ const ENDIAN_BYTE: u8 = b'l';
 #[cfg(target_endian = "big")]
 const ENDIAN_BYTE: u8 = b'B';
 
-fn build_message(
+fn start_message(
     mtype: u8,
     flags: u8,
     serial: u32,
-    fields: &[u8],
-    body: &[u8],
+    body_len: usize,
+    fields_cap: usize,
 ) -> Vec<u8> {
-    let hdr_len = align_up(16 + fields.len(), 8);
-    let mut msg = Vec::with_capacity(hdr_len + body.len());
+    let mut msg = Vec::with_capacity(16 + fields_cap + body_len);
     msg.push(ENDIAN_BYTE);
     msg.push(mtype);
     msg.push(flags);
     msg.push(1); // D-Bus protocol major version
-    msg.extend_from_slice(&(body.len() as u32).to_ne_bytes());
+    msg.extend_from_slice(&(body_len as u32).to_ne_bytes());
     msg.extend_from_slice(&serial.to_ne_bytes());
-    msg.extend_from_slice(&(fields.len() as u32).to_ne_bytes());
-    msg.extend_from_slice(fields);
+    msg.extend_from_slice(&0u32.to_ne_bytes()); // fields_len placeholder
+    msg
+}
+
+fn finish_message(mut msg: Vec<u8>, body: &[u8]) -> Vec<u8> {
+    let fields_len = (msg.len() - 16) as u32;
+    msg[12..16].copy_from_slice(&fields_len.to_ne_bytes());
     pad_to(&mut msg, 8);
     msg.extend_from_slice(body);
     msg
@@ -215,20 +221,24 @@ fn build_method_call(
     sig: &str,
     body: &[u8],
 ) -> Vec<u8> {
-    let mut fields = Vec::with_capacity(dest.len() + path.len() + iface.len() + member.len() + 64);
-    enc_hdr_str(&mut fields, HDR_PATH, "o", path);
+    let fields_cap = dest.len() + path.len() + iface.len() + member.len() + 64;
+    let mut msg = start_message(MSG_METHOD_CALL, flags, serial, body.len(), fields_cap);
+    enc_hdr_str(&mut msg, HDR_PATH, "o", path);
     if !iface.is_empty() {
-        enc_hdr_str(&mut fields, HDR_INTERFACE, "s", iface);
+        enc_hdr_str(&mut msg, HDR_INTERFACE, "s", iface);
     }
-    enc_hdr_str(&mut fields, HDR_MEMBER, "s", member);
-    enc_hdr_str(&mut fields, HDR_DESTINATION, "s", dest);
+    enc_hdr_str(&mut msg, HDR_MEMBER, "s", member);
+    enc_hdr_str(&mut msg, HDR_DESTINATION, "s", dest);
     if !sig.is_empty() {
-        enc_hdr_sig(&mut fields, HDR_SIGNATURE, sig);
+        enc_hdr_sig(&mut msg, HDR_SIGNATURE, sig);
     }
-    build_message(MSG_METHOD_CALL, flags, serial, &fields, body)
+    finish_message(msg, body)
 }
 
-fn decode_percent(input: &str) -> String {
+fn decode_percent(input: &str) -> Cow<'_, str> {
+    if !input.as_bytes().contains(&b'%') {
+        return Cow::Borrowed(input);
+    }
     let bytes = input.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
     let mut i = 0;
@@ -245,7 +255,7 @@ fn decode_percent(input: &str) -> String {
         out.push(bytes[i]);
         i += 1;
     }
-    String::from_utf8_lossy(&out).into_owned()
+    Cow::Owned(String::from_utf8_lossy(&out).into_owned())
 }
 
 fn connect_session_socket() -> Option<UnixStream> {
@@ -257,7 +267,7 @@ fn connect_session_socket() -> Option<UnixStream> {
             for kv in rest.split(',') {
                 if let Some(p) = kv.strip_prefix("path=") {
                     let decoded = decode_percent(p);
-                    if let Ok(stream) = UnixStream::connect(&decoded) {
+                    if let Ok(stream) = UnixStream::connect(&*decoded) {
                         return Some(stream);
                     }
                 } else if let Some(a) = kv.strip_prefix("abstract=") {
@@ -330,6 +340,7 @@ impl DBusConn {
             reader,
             next_serial: 2,
             unique_name: String::new(),
+            fields_buf: Vec::new(),
         };
 
         for _ in 0..8 {
@@ -376,10 +387,10 @@ impl DBusConn {
         }
 
         let fields_padded = align_up(fields_len, 8);
-        let mut fields_buf = Vec::new();
+        self.fields_buf.clear();
         if fields_padded > 0 {
-            fields_buf.resize(fields_padded, 0);
-            self.reader.read_exact(&mut fields_buf).ok()?;
+            self.fields_buf.resize(fields_padded, 0);
+            self.reader.read_exact(&mut self.fields_buf).ok()?;
         }
 
         let mut body = Vec::new();
@@ -392,6 +403,7 @@ impl DBusConn {
         let mut member = None;
         let mut sender = None;
 
+        let fields_buf = &self.fields_buf;
         let mut pos = 0usize;
         while pos < fields_len {
             pos = align_up(pos, 8);
@@ -400,20 +412,20 @@ impl DBusConn {
             }
             let code = fields_buf[pos];
             pos += 1;
-            let (sig, after_sig) = dec_sig(&fields_buf, pos)?;
+            let (sig, after_sig) = dec_sig(fields_buf, pos)?;
             pos = after_sig;
             match sig {
                 b"s" | b"o" => {
-                    let (val, next) = dec_str(&fields_buf, pos)?;
+                    let (val, next) = dec_str(fields_buf, pos)?;
                     pos = next;
                     match code {
-                        HDR_MEMBER => member = Some(val),
-                        HDR_SENDER => sender = Some(val),
+                        HDR_MEMBER => member = Some(val.to_owned()),
+                        HDR_SENDER => sender = Some(val.to_owned()),
                         _ => {}
                     }
                 }
                 b"g" => {
-                    let (_, next) = dec_sig(&fields_buf, pos)?;
+                    let (_, next) = dec_sig(fields_buf, pos)?;
                     pos = next;
                 }
                 b"u" => {
@@ -460,10 +472,16 @@ impl DBusConn {
 
     pub fn send_empty_reply(&mut self, reply_serial: u32, dest: &str) {
         let serial = self.alloc_serial();
-        let mut fields = Vec::with_capacity(dest.len() + 32);
-        enc_hdr_u32(&mut fields, HDR_REPLY_SERIAL, reply_serial);
-        enc_hdr_str(&mut fields, HDR_DESTINATION, "s", dest);
-        let msg = build_message(MSG_METHOD_RETURN, FLAG_NO_REPLY_EXPECTED, serial, &fields, &[]);
+        let mut msg = start_message(
+            MSG_METHOD_RETURN,
+            FLAG_NO_REPLY_EXPECTED,
+            serial,
+            0,
+            dest.len() + 32,
+        );
+        enc_hdr_u32(&mut msg, HDR_REPLY_SERIAL, reply_serial);
+        enc_hdr_str(&mut msg, HDR_DESTINATION, "s", dest);
+        let msg = finish_message(msg, &[]);
         let _ = self.write_all(&msg);
     }
 
