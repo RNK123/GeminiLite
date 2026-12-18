@@ -2,10 +2,23 @@ name: Release GeminiLite
 
 on:
   push:
+    branches:
+      - main
     tags:
       - 'v*'
   workflow_dispatch:
     inputs:
+      bump:
+        description: 'Version bump (auto, patch, minor, major, none)'
+        required: false
+        default: 'auto'
+        type: choice
+        options:
+          - auto
+          - patch
+          - minor
+          - major
+          - none
       prerelease:
         description: 'Mark release as pre-release'
         required: false
@@ -22,6 +35,7 @@ concurrency:
 jobs:
   release:
     name: Build, Verify & Release (Linux x86_64)
+    if: github.event_name != 'push' || !startsWith(github.event.head_commit.message, 'chore(release):')
     runs-on: ubuntu-latest
 
     steps:
@@ -29,33 +43,112 @@ jobs:
         uses: actions/checkout@v4
         with:
           fetch-depth: 0
+          token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Resolve and bump version
+        id: meta
+        env:
+          GITHUB_EVENT_NAME: ${{ github.event_name }}
+          GITHUB_REF_TYPE: ${{ github.ref_type }}
+          GITHUB_REF_NAME: ${{ github.ref_name }}
+          BUMP_INPUT: ${{ inputs.bump || 'auto' }}
+        run: |
+          set -euo pipefail
+          git fetch origin main --tags
+
+          CUR_VERSION="$(sed -n 's/^version = "\([^"]*\)"/\1/p' Cargo.toml | head -n1)"
+
+          if [ "$GITHUB_REF_TYPE" = "tag" ]; then
+            TAG="v${CUR_VERSION}"
+            if [ "$GITHUB_REF_NAME" != "$TAG" ]; then
+              echo "::error::Tag ${GITHUB_REF_NAME} does not match Cargo.toml version ${TAG}"
+              exit 1
+            fi
+            {
+              echo "skip=false"
+              echo "version=${CUR_VERSION}"
+              echo "tag=${TAG}"
+              echo "needs_bump=false"
+              echo "needs_tag=false"
+            } >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          if [ "$GITHUB_EVENT_NAME" = "push" ] && [ "$(git rev-parse HEAD)" != "$(git rev-parse origin/main)" ]; then
+            echo "Newer commit already on origin/main; skipping superseded run."
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          CUR_TAG="v${CUR_VERSION}"
+          TAG_EXISTS=false
+          if git rev-parse -q --verify "refs/tags/${CUR_TAG}" >/dev/null; then
+            TAG_EXISTS=true
+          fi
+
+          if [ "$GITHUB_EVENT_NAME" = "push" ] && [ "$TAG_EXISTS" = "true" ]; then
+            if ! git diff --name-only "${CUR_TAG}..HEAD" | grep -qE '^(src/|extension/|assets/|Cargo\.toml|Cargo\.lock|install\.sh|Makefile|\.github/workflows/release\.yml)'; then
+              echo "No release-relevant file changes since ${CUR_TAG}; skipping release."
+              echo "skip=true" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+          fi
+
+          if [ "$BUMP_INPUT" = "none" ] || [ "$TAG_EXISTS" = "false" ]; then
+            VERSION="${CUR_VERSION}"
+            NEEDS_BUMP=false
+            NEEDS_TAG="$( [ "$TAG_EXISTS" = "false" ] && echo true || echo false )"
+          else
+            BASE_VER="${CUR_VERSION%%-*}"
+            IFS='.' read -r MAJOR MINOR PATCH <<< "$BASE_VER"
+            BUMP="$BUMP_INPUT"
+            if [ "$BUMP" = "auto" ]; then
+              LOG="$(git log "${CUR_TAG}..HEAD" --pretty=format:'%s%n%b')"
+              if grep -qE '(^BREAKING CHANGE:|^[a-z]+(\([^)]+\))?!:)' <<< "$LOG"; then
+                BUMP="major"
+              elif grep -qE '^(feat|perf)(\([^)]+\))?:' <<< "$LOG"; then
+                BUMP="minor"
+              else
+                BUMP="patch"
+              fi
+            fi
+            case "$BUMP" in
+              major) VERSION="$((MAJOR + 1)).0.0" ;;
+              minor) VERSION="${MAJOR}.$((MINOR + 1)).0" ;;
+              patch) VERSION="${MAJOR}.${MINOR}.$((PATCH + 1))" ;;
+              *) echo "::error::Unknown bump mode: ${BUMP}"; exit 1 ;;
+            esac
+
+            sed -i "0,/^version = \"[^\"]*\"/s//version = \"${VERSION}\"/" Cargo.toml
+            sed -i "0,/\"version\": \"[^\"]*\"/s//\"version\": \"${VERSION}\"/" package.json
+
+            NEEDS_BUMP=true
+            NEEDS_TAG=true
+          fi
+
+          {
+            echo "skip=false"
+            echo "version=${VERSION}"
+            echo "tag=v${VERSION}"
+            echo "needs_bump=${NEEDS_BUMP}"
+            echo "needs_tag=${NEEDS_TAG}"
+          } >> "$GITHUB_OUTPUT"
+          echo "Resolved release version: v${VERSION} (bump=${NEEDS_BUMP}, tag=${NEEDS_TAG})"
 
       - name: Setup Rust stable
+        if: steps.meta.outputs.skip != 'true'
         uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy
 
       - name: Setup Node.js
+        if: steps.meta.outputs.skip != 'true'
         uses: actions/setup-node@v4
         with:
           node-version: '22'
 
-      - name: Resolve and validate version
-        id: meta
-        env:
-          GITHUB_REF_TYPE: ${{ github.ref_type }}
-          GITHUB_REF_NAME: ${{ github.ref_name }}
-        run: |
-          VERSION="$(sed -n 's/^version = "\([^"]*\)"/\1/p' Cargo.toml | head -n1)"
-          TAG="v${VERSION}"
-          if [ "$GITHUB_REF_TYPE" = "tag" ] && [ "$GITHUB_REF_NAME" != "$TAG" ]; then
-            echo "::error::Tag ${GITHUB_REF_NAME} does not match Cargo.toml version ${TAG}"
-            exit 1
-          fi
-          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
-          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
-
       - name: Run checks and build release binary
+        if: steps.meta.outputs.skip != 'true'
         run: |
           cargo clippy --all-targets -- -D warnings
           cargo test
@@ -63,6 +156,7 @@ jobs:
           cargo build --release
 
       - name: Package release assets
+        if: steps.meta.outputs.skip != 'true'
         env:
           VERSION: ${{ steps.meta.outputs.version }}
         run: |
@@ -74,13 +168,38 @@ jobs:
           (cd extension && zip -rq "../dist-release/gemini-lite-v${VERSION}-extension.zip" manifest.json rules.json perf.js clean.css clean-rules.js clean.js background.js links.js)
           (cd dist-release && sha256sum "gemini-lite-v${VERSION}-linux-x86_64.tar.gz" "gemini-lite-v${VERSION}-extension.zip" > SHA256SUMS.txt)
 
+      - name: Commit version bump and push tag
+        if: steps.meta.outputs.skip != 'true' && (steps.meta.outputs.needs_bump == 'true' || steps.meta.outputs.needs_tag == 'true')
+        env:
+          VERSION: ${{ steps.meta.outputs.version }}
+          TAG: ${{ steps.meta.outputs.tag }}
+          NEEDS_BUMP: ${{ steps.meta.outputs.needs_bump }}
+          NEEDS_TAG: ${{ steps.meta.outputs.needs_tag }}
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          if [ "$NEEDS_BUMP" = "true" ]; then
+            git add Cargo.toml Cargo.lock package.json
+            git commit -m "chore(release): ${TAG} [skip ci]"
+            git push origin HEAD:main
+          fi
+
+          if [ "$NEEDS_TAG" = "true" ]; then
+            git tag -a "${TAG}" -m "GeminiLite ${TAG}"
+            git push origin "${TAG}"
+          fi
+
       - name: Publish GitHub Release
+        if: steps.meta.outputs.skip != 'true'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ steps.meta.outputs.tag }}
           VERSION: ${{ steps.meta.outputs.version }}
           IS_PRERELEASE: ${{ inputs.prerelease == true && 'true' || 'false' }}
         run: |
+          TARGET_SHA="$(git rev-parse HEAD)"
           ASSETS=(
             "dist-release/gemini-lite-v${VERSION}-linux-x86_64.tar.gz"
             "dist-release/gemini-lite-v${VERSION}-extension.zip"
@@ -89,7 +208,7 @@ jobs:
           if gh release view "${TAG}" >/dev/null 2>&1; then
             gh release upload "${TAG}" "${ASSETS[@]}" --clobber
           else
-            FLAGS=(--target "${GITHUB_SHA}" --title "GeminiLite ${TAG}" --generate-notes)
+            FLAGS=(--target "${TARGET_SHA}" --title "GeminiLite ${TAG}" --generate-notes)
             if [ "${IS_PRERELEASE}" = "true" ] || [[ "${VERSION}" == *-* ]]; then
               FLAGS+=(--prerelease)
             fi
