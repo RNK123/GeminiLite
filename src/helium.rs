@@ -1,4 +1,5 @@
 use std::env;
+use std::ffi::OsStr;
 use std::fs;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
@@ -8,12 +9,17 @@ use crate::dbus::{self, PortalTheme};
 use crate::prefs;
 
 const HELIUM_DIR: &str = "/opt/helium-browser-bin";
+const HELIUM_LIB_DIR: &str = "/opt/helium-browser-bin/lib";
+const HELIUM_LIB_TARGET_DIR: &str = "/opt/helium-browser-bin/lib.target";
 const HELIUM_BIN: &str = "/opt/helium-browser-bin/helium";
 const HELIUM_WRAPPER: &str = "/opt/helium-browser-bin/helium-wrapper";
 const SYS_FLAGS_CONF: &str = "/etc/helium-browser-flags.conf";
 const GEMINI_URL: &str = "https://gemini.google.com/app";
-const DISK_CACHE_SIZE_BYTES: &str = "268435456";
+const DISK_CACHE_SIZE_BYTES: &str = "67108864";
 const RASTER_THREADS: &str = "4";
+const RENDERER_PROCESS_LIMIT: &str = "2";
+const GPU_PROGRAM_CACHE_SIZE_KB: &str = "2048";
+const MALLOC_ARENA_MAX_DEFAULT: &str = "2";
 
 // Vulkan is incompatible with --ozone-platform=wayland in Helium 158; applied on X11 only.
 const GPU_FEATURES: &[&str] = &["Vulkan", "DefaultANGLEVulkan", "VulkanFromANGLE"];
@@ -28,21 +34,27 @@ const ANTI_1211_FORCED_DISABLED: &[&str] = &[
     "NoReferrers", "NoCrossOriginReferrers", "MinimalReferrers", "GlobalPrivacyControlForce",
 ];
 
-// Verified against Helium 0.22.7.1 (Chromium 158):
-// - Disables HeliumNoise*, third-party cookie blocking, and InfiniteTabsFreezing (anti-1211).
-// - Disables browser-chrome bloat & SpareRendererForSitePerProcess (~80 MB idle renderer saved)
-//   while preserving Blink's MemoryCacheStrongReference and V8 JIT/scavenger for BotGuard/WAA.
+// Verified against Helium 0.23.1.1 (Chromium 159):
+// - ANTI_1211_FORCED_DISABLED is chained with this list when building --disable-features=.
+// - Disables browser-chrome bloat, SpareRendererForSitePerProcess, AudioServiceOutOfProcess,
+//   and unused Chromium 159 subsystems while preserving Blink's MemoryCacheStrongReference,
+//   PartitionAllocLargeThreadCacheSize/Ring, and V8 JIT for BotGuard/WAA.
+// - NEVER disable `Ukm`: triggers an immediate SIGSEGV in Helium 0.23.1.1.
 const ISOLATED_DISABLE_FEATURES: &[&str] = &[
-    "HeliumNoise", "HeliumNoiseCanvas", "HeliumNoiseAudio", "HeliumNoiseCpuCores",
-    "ForceThirdPartyCookieBlocking", "InfiniteTabsFreezing", "CalculateNativeWinOcclusion",
-    "EnableBoundSessionCredentials", "DeviceBoundSessions", "BlockV8OptimizerOnUnfamiliarSites",
     "SpareRendererForSitePerProcess", "Prerender2", "BackForwardCache",
-    "MediaRouter", "OptimizationHints", "OptimizationTargetPrediction", "OptimizationGuideOnDeviceModel",
+    "AudioServiceOutOfProcess", "OriginKeyedProcessesByDefault", "V8ScavengerHigherCapacity",
+    "MediaRouter", "CastMediaRouteProvider", "DialMediaRouteProvider",
+    "OptimizationHints", "OptimizationTargetPrediction",
+    "SafeBrowsingEnhancedProtection", "SafeBrowsingHashPrefixRealTimeLookups",
+    "ClientSideDetection", "PasswordLeakDetection", "SubresourceFilter",
     "Translate", "OnDeviceTranslation", "AutofillServerCommunication", "ReadingList", "LiveCaption",
     "HeavyAdIntervention", "PreloadMediaEngagementData", "LensOverlay", "GlobalMediaControls",
-    "TabHoverCardImages", "TabSearchFuzzySearch", "SafetyHub", "ShoppingList", "HistoryEmbeddings",
+    "TabHoverCardImages", "TabGroupsSaveV2", "CompressionDictionaryTransport",
+    "SafetyHub", "ShoppingList", "HistoryEmbeddings",
     "Compose", "WallpaperSearch", "Glic", "HistoryClusters", "SegmentationPlatform",
-    "AttributionReporting", "BrowsingTopics", "Fledge", "InterestGroupStorage",
+    "AttributionReporting", "BrowsingTopics",
+    "PageContentAnnotations", "PdfOcr", "ScreenAI", "ReadAnything",
+    "Prewarm", "DsePreload2", "SpeculationRules", "WebNN", "MetricsReporting", "EnableDrDc",
 ];
 
 // Safe passive idle reclaimers only — never throttle hot PartitionAlloc thread caches/rings
@@ -54,6 +66,7 @@ const ISOLATED_ENABLE_FEATURES: &[&str] = &[
     "ReclaimOldPrepaintTiles", "ReclaimPrepaintTilesWhenIdle", "EvictionUnlocksResources",
     "MemoryCacheIntelligentPruning",
     "PartitionAllocMemoryReclaimer",
+    "V8FlushBaselineCode", "V8FlushCodeBasedOnTime", "V8CompactCodeSpaceWithStack",
 ];
 
 // Keep the single dedicated Gemini tab unthrottled when minimized/occluded via Meta+G (--toggle)
@@ -61,6 +74,8 @@ const ISOLATED_ENABLE_FEATURES: &[&str] = &[
 const ISOLATED_COLD_START_FLAGS: &[&str] = &[
     "--no-first-run", "--no-default-browser-check",
     "--disable-default-apps", "--disable-component-update",
+    "--disable-component-extensions-with-background-pages",
+    "--disable-print-preview",
     "--disable-sync", "--no-pings", "--disable-breakpad",
     "--disable-client-side-phishing-detection",
     "--disable-domain-reliability",
@@ -108,6 +123,7 @@ pub fn launch(
         PortalTheme::Unavailable
     };
 
+    let default_arenas = default_malloc_arena_max(env::var_os("MALLOC_ARENA_MAX").as_deref());
     let mut last_err = None;
     if Path::new(HELIUM_BIN).is_file() {
         let config_flags = load_system_and_user_flags();
@@ -117,17 +133,18 @@ pub fn launch(
         let ld_path = build_ld_library_path(env::var("LD_LIBRARY_PATH").ok().as_deref());
 
         // Direct POSIX execve: replaces gemini-lite without an extra fork().
-        last_err = Some(
-            Command::new(HELIUM_BIN)
-                .args(&args)
-                .env("CHROME_VERSION_EXTRA", "Arch Linux")
-                .env("CHROME_WRAPPER", HELIUM_WRAPPER)
-                .env("LD_LIBRARY_PATH", ld_path)
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .exec(),
-        );
+        let mut cmd = Command::new(HELIUM_BIN);
+        cmd.args(&args)
+            .env("CHROME_VERSION_EXTRA", "Arch Linux")
+            .env("CHROME_WRAPPER", HELIUM_WRAPPER)
+            .env("LD_LIBRARY_PATH", ld_path)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        if let Some(arenas) = default_arenas {
+            cmd.env("MALLOC_ARENA_MAX", arenas);
+        }
+        last_err = Some(cmd.exec());
     }
 
     // Fallback (only reached if direct exec failed or binary is missing).
@@ -141,14 +158,15 @@ pub fn launch(
         vec!["--class=gemini-lite".to_string(), GEMINI_URL.to_string()]
     };
     for bin in ["helium-browser", HELIUM_WRAPPER] {
-        last_err = Some(
-            Command::new(bin)
-                .args(&fallback_args)
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .exec(),
-        );
+        let mut cmd = Command::new(bin);
+        cmd.args(&fallback_args)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        if let Some(arenas) = default_arenas {
+            cmd.env("MALLOC_ARENA_MAX", arenas);
+        }
+        last_err = Some(cmd.exec());
     }
 
     if let Some(err) = last_err {
@@ -157,6 +175,10 @@ pub fn launch(
         eprintln!("Erreur: impossible de lancer Helium (binaire introuvable)");
     }
     std::process::exit(1);
+}
+
+fn default_malloc_arena_max(existing: Option<&OsStr>) -> Option<&'static str> {
+    existing.is_none().then_some(MALLOC_ARENA_MAX_DEFAULT)
 }
 
 fn is_wayland_session() -> bool {
@@ -204,8 +226,8 @@ fn has_hardware_vulkan_icd() -> bool {
 fn build_ld_library_path(existing: Option<&str>) -> String {
     build_ld_library_path_with_dirs(
         existing,
-        Path::new(&format!("{HELIUM_DIR}/lib")).is_dir(),
-        Path::new(&format!("{HELIUM_DIR}/lib.target")).is_dir(),
+        Path::new(HELIUM_LIB_DIR).is_dir(),
+        Path::new(HELIUM_LIB_TARGET_DIR).is_dir(),
     )
 }
 
@@ -215,15 +237,15 @@ fn build_ld_library_path_with_dirs(
     has_lib_target: bool,
 ) -> String {
     let mut parts = Vec::with_capacity(4);
-    parts.push(HELIUM_DIR.to_string());
+    parts.push(HELIUM_DIR);
     if has_lib {
-        parts.push(format!("{HELIUM_DIR}/lib"));
+        parts.push(HELIUM_LIB_DIR);
     }
     if has_lib_target {
-        parts.push(format!("{HELIUM_DIR}/lib.target"));
+        parts.push(HELIUM_LIB_TARGET_DIR);
     }
     if let Some(prev) = existing.filter(|s| !s.is_empty()) {
-        parts.push(prev.to_string());
+        parts.push(prev);
     }
     parts.join(":")
 }
@@ -392,6 +414,7 @@ fn single_value_prefix(flag: &str) -> Option<&'static str> {
         "--disk-cache-dir=", "--disk-cache-size=", "--ozone-platform-hint=", "--ozone-platform=",
         "--ui-toolkit=", "--gtk-version=", "--origin-to-force-quic-on=", "--use-gl=",
         "--use-angle=", "--force-gpu-mem-available-mb=", "--gpu-rasterization-msaa-sample-count=",
+        "--gpu-program-cache-size-kb=", "--renderer-process-limit=",
         "--num-raster-threads=", "--js-flags=", "--class=",
     ];
     PREFIXES.iter().copied().find(|p| flag.starts_with(p))
@@ -484,6 +507,12 @@ fn build_direct_args(
         if !merger.has_prefix("--disk-cache-size=") {
             merger.push_unique(&format!("--disk-cache-size={DISK_CACHE_SIZE_BYTES}"));
         }
+        if !merger.has_prefix("--renderer-process-limit=") {
+            merger.push_unique(&format!("--renderer-process-limit={RENDERER_PROCESS_LIMIT}"));
+        }
+        if !merger.has_prefix("--gpu-program-cache-size-kb=") {
+            merger.push_unique(&format!("--gpu-program-cache-size-kb={GPU_PROGRAM_CACHE_SIZE_KB}"));
+        }
         if !merger.has_prefix("--gpu-rasterization-msaa-sample-count=") {
             merger.push_unique("--gpu-rasterization-msaa-sample-count=0");
         }
@@ -500,7 +529,7 @@ fn build_direct_args(
                 FlagMerger::push_feature_csv(&mut merger.enable_features, feat);
             }
         }
-        for feat in ISOLATED_DISABLE_FEATURES {
+        for feat in ANTI_1211_FORCED_DISABLED.iter().chain(ISOLATED_DISABLE_FEATURES) {
             if !FlagMerger::has_feature(&merger.enable_features, feat) {
                 FlagMerger::push_feature_csv(&mut merger.disable_features, feat);
             }
@@ -576,9 +605,12 @@ mod tests {
         assert_eq!(count_prefix(&args, "--load-extension="), 1);
         assert!(has(&args, &format!("--load-extension={EXT_PATH}")) && has(&args, &format!("--disable-extensions-except={EXT_PATH}")));
         assert!(has(&args, &format!("--user-data-dir={PROF_PATH}")) && count_prefix(&args, "--disk-cache-dir=") == 0);
-        assert!(has(&args, "--disk-cache-size=268435456") && !has(&args, "--process-per-site") && !has(&args, "--disable-background-networking"));
+        assert!(has(&args, "--disk-cache-size=67108864") && !has(&args, "--process-per-site") && !has(&args, "--disable-background-networking"));
+        assert!(has(&args, "--renderer-process-limit=2") && has(&args, "--gpu-program-cache-size-kb=2048"));
+        assert!(has(&args, "--disable-component-extensions-with-background-pages") && has(&args, "--disable-print-preview"));
         assert!(has(&args, "--disable-background-timer-throttling") && has(&args, "--disable-renderer-backgrounding") && has(&args, "--disable-backgrounding-occluded-windows"));
         assert!(count_prefix(&args, "--origin-to-force-quic-on=") == 0 && count_prefix(&args, "--js-flags=") == 0);
+        assert!(!has(&args, "--in-process-gpu") && !has(&args, "--disable-site-isolation-trials"));
         assert!(has(&args, "--ui-toolkit=fallback") && has(&args, "--enable-wayland-ime") && has(&args, "--force-dark-mode"));
         assert!(count_prefix(&args, "--ozone-platform") == 1 && has(&args, "--ozone-platform=wayland"));
         assert!(has(&args, "--use-gl=angle") && has(&args, "--use-angle=gl-egl"));
@@ -592,6 +624,7 @@ mod tests {
         assert!(!enabled.contains("Canvas2DHibernation") && !enabled.contains("IntensiveWakeUpThrottling"));
         assert!(!enabled.contains("ANGLETrimMemory") && !enabled.contains("ThrottleRepeatedNoDamageFrames"));
         assert!(!enabled.contains("UseZstdForParkableStrings") && !enabled.contains("PartitionAllocSortSmallerSlotSpanFreeLists"));
+        assert!(!enabled.contains("NetworkServiceInProcess"));
         for feat in ISOLATED_ENABLE_FEATURES {
             assert!(enabled.contains(feat), "missing enabled feature {feat}");
         }
@@ -599,16 +632,20 @@ mod tests {
         assert_eq!(count_prefix(&args, "--disable-features="), 1);
         let disabled = find_prefix(&args, "--disable-features=");
         for must_have in [
-            "ExistingDisabled", "HeliumNoise", "HeliumNoiseCanvas", "HeliumNoiseAudio",
-            "HeliumNoiseCpuCores", "ForceThirdPartyCookieBlocking", "InfiniteTabsFreezing",
-            "CalculateNativeWinOcclusion", "SpareRendererForSitePerProcess",
-            "OptimizationGuideOnDeviceModel", "OnDeviceTranslation", "SafetyHub",
+            "ExistingDisabled", "AudioServiceOutOfProcess", "OriginKeyedProcessesByDefault",
+            "V8ScavengerHigherCapacity", "SafeBrowsingEnhancedProtection", "EnableDrDc",
+            "SpoofWebGLInfo", "RemoveClientHints", "GlobalPrivacyControlForce",
+            "SpareRendererForSitePerProcess", "OnDeviceTranslation", "SafetyHub",
         ] {
             assert!(disabled.contains(must_have), "missing {must_have}");
         }
+        assert!(!disabled.contains("Ukm"), "Ukm must never be disabled (SIGSEGV in Helium 0.23.1.1)");
         assert!(!disabled.contains("PartitionAllocLargeThreadCacheSize") && !disabled.contains("PartitionAllocLargeEmptySlotSpanRing"));
-        assert!(!disabled.contains("MemoryCacheStrongReference") && !disabled.contains("NetworkServiceOutOfProcess") && !disabled.contains("AudioServiceOutOfProcess"));
-        for feat in ISOLATED_DISABLE_FEATURES {
+        assert!(!disabled.contains("MemoryCacheStrongReference") && !disabled.contains("NetworkServiceOutOfProcess"));
+        for stale in ["OptimizationGuideOnDeviceModel", "Fledge", "InterestGroupStorage", "TabSearchFuzzySearch"] {
+            assert!(!disabled.contains(stale), "stale feature {stale} should be removed");
+        }
+        for feat in ANTI_1211_FORCED_DISABLED.iter().chain(ISOLATED_DISABLE_FEATURES) {
             assert!(disabled.contains(feat), "missing disabled feature {feat}");
         }
 
@@ -670,7 +707,7 @@ mod tests {
 
         let args_no_wl = build_direct_args(ISO_APP, vec![], ext, prof, false, PortalTheme::Dark, true);
         assert!(has(&args_no_wl, "--ozone-platform-hint=auto") && !has(&args_no_wl, "--ui-toolkit=fallback"));
-        assert!(count_prefix(&args_no_wl, "--disk-cache-dir=") == 0 && has(&args_no_wl, "--disk-cache-size=268435456"));
+        assert!(count_prefix(&args_no_wl, "--disk-cache-dir=") == 0 && has(&args_no_wl, "--disk-cache-size=67108864"));
     }
 
     #[test]
@@ -685,7 +722,8 @@ mod tests {
 
         for forbidden in [
             "--user-data-dir=", "--disable-extensions-except=", "--disk-cache-dir=",
-            "--disk-cache-size=", "--disable-features=", "--origin-to-force-quic-on=",
+            "--disk-cache-size=", "--renderer-process-limit=", "--gpu-program-cache-size-kb=",
+            "--disable-features=", "--origin-to-force-quic-on=",
         ] {
             assert_eq!(count_prefix(&args, forbidden), 0, "unexpected {forbidden}");
         }
@@ -705,6 +743,8 @@ mod tests {
         let conf = vec![
             "--use-angle=vulkan".to_string(),
             "--force-gpu-mem-available-mb=256".to_string(),
+            "--renderer-process-limit=4".to_string(),
+            "--gpu-program-cache-size-kb=4096".to_string(),
             "--js-flags=--max-semi-space-size=16".to_string(),
             "--disable-features=MemoryCacheIntelligentPruning".to_string(),
         ];
@@ -713,7 +753,16 @@ mod tests {
         );
         assert!(has(&args, "--use-angle=vulkan") && !has(&args, "--use-angle=gl-egl"));
         assert!(has(&args, "--force-gpu-mem-available-mb=256") && has(&args, "--js-flags=--max-semi-space-size=16"));
+        assert!(has(&args, "--renderer-process-limit=4") && count_prefix(&args, "--renderer-process-limit=") == 1);
+        assert!(has(&args, "--gpu-program-cache-size-kb=4096") && count_prefix(&args, "--gpu-program-cache-size-kb=") == 1);
         assert!(!find_prefix(&args, "--enable-features=").contains("MemoryCacheIntelligentPruning"));
+    }
+
+    #[test]
+    fn test_default_malloc_arena_max() {
+        assert_eq!(default_malloc_arena_max(None), Some("2"));
+        assert_eq!(default_malloc_arena_max(Some(OsStr::new("4"))), None);
+        assert_eq!(default_malloc_arena_max(Some(OsStr::new(""))), None);
     }
 
     #[test]
