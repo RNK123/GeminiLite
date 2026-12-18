@@ -9,6 +9,8 @@ use std::process::{Child, Command, Stdio};
 use crate::diag;
 
 pub const HOST_NAME: &str = "com.geminilite.opener";
+#[allow(dead_code)] // Verified against extension/manifest.json SPKI key by tests/extension.test.js
+pub const EXTENSION_ID: &str = "hgnhmoommlnhfljgoijnplbefookaepa";
 pub const ALLOWED_ORIGIN: &str = "chrome-extension://hgnhmoommlnhfljgoijnplbefookaepa/";
 
 const MAX_FRAME_LEN: usize = 64 * 1024;
