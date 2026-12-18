@@ -714,9 +714,8 @@ mod tests {
     fn test_build_direct_args_shared_preserves_profile() {
         let (ext, prof) = (Path::new(EXT_PATH), Path::new(PROF_PATH));
         let conf_flags = vec![
-            format!("--load-extension={EXT_PATH}"),
-            "--ozone-platform-hint=x11".to_string(),
-            "--enable-features=Vulkan,DefaultANGLEVulkan,VulkanFromANGLE".to_string(),
+            format!("--load-extension={EXT_PATH}"), "--ozone-platform-hint=x11".into(),
+            "--enable-features=Vulkan,DefaultANGLEVulkan,VulkanFromANGLE".into(),
         ];
         let args = build_direct_args(SHARED_APP, conf_flags, ext, prof, true, PortalTheme::Dark, false);
 
@@ -732,25 +731,19 @@ mod tests {
         assert!(has(&args, "--enable-gpu-rasterization") && has(&args, "--enable-zero-copy"));
         assert_eq!(args.last().map(String::as_str), Some("--app=https://gemini.google.com/app"));
 
-        let shared_wl = build_direct_args(
-            SHARED_APP, vec!["--enable-features=Vulkan,DefaultANGLEVulkan,VulkanFromANGLE".to_string()], ext, prof, true, PortalTheme::Dark, false,
-        );
+        let shared_wl = build_direct_args(SHARED_APP, vec!["--enable-features=Vulkan,DefaultANGLEVulkan,VulkanFromANGLE".into()], ext, prof, true, PortalTheme::Dark, false);
         assert!(count_prefix(&shared_wl, "--enable-features=") == 0 && !has(&shared_wl, "--ui-toolkit=fallback"));
     }
 
     #[test]
     fn test_user_overrides_for_gpu_v8_and_features_respected() {
         let conf = vec![
-            "--use-angle=vulkan".to_string(),
-            "--force-gpu-mem-available-mb=256".to_string(),
-            "--renderer-process-limit=4".to_string(),
-            "--gpu-program-cache-size-kb=4096".to_string(),
-            "--js-flags=--max-semi-space-size=16".to_string(),
-            "--disable-features=MemoryCacheIntelligentPruning".to_string(),
+            "--use-angle=vulkan".into(), "--force-gpu-mem-available-mb=256".into(),
+            "--renderer-process-limit=4".into(), "--gpu-program-cache-size-kb=4096".into(),
+            "--js-flags=--max-semi-space-size=16".into(),
+            "--disable-features=MemoryCacheIntelligentPruning".into(),
         ];
-        let args = build_direct_args(
-            ISO_APP, conf, Path::new(EXT_PATH), Path::new(PROF_PATH), true, PortalTheme::Dark, true,
-        );
+        let args = build_direct_args(ISO_APP, conf, Path::new(EXT_PATH), Path::new(PROF_PATH), true, PortalTheme::Dark, true);
         assert!(has(&args, "--use-angle=vulkan") && !has(&args, "--use-angle=gl-egl"));
         assert!(has(&args, "--force-gpu-mem-available-mb=256") && has(&args, "--js-flags=--max-semi-space-size=16"));
         assert!(has(&args, "--renderer-process-limit=4") && count_prefix(&args, "--renderer-process-limit=") == 1);
@@ -769,9 +762,6 @@ mod tests {
     fn test_build_ld_library_path() {
         assert_eq!(build_ld_library_path_with_dirs(None, false, false), "/opt/helium-browser-bin");
         assert_eq!(build_ld_library_path_with_dirs(Some("/usr/local/lib"), false, false), "/opt/helium-browser-bin:/usr/local/lib");
-        assert_eq!(
-            build_ld_library_path_with_dirs(Some("/usr/local/lib"), true, true),
-            "/opt/helium-browser-bin:/opt/helium-browser-bin/lib:/opt/helium-browser-bin/lib.target:/usr/local/lib"
-        );
+        assert_eq!(build_ld_library_path_with_dirs(Some("/usr/local/lib"), true, true), "/opt/helium-browser-bin:/opt/helium-browser-bin/lib:/opt/helium-browser-bin/lib.target:/usr/local/lib");
     }
 }

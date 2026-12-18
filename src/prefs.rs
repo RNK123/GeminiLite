@@ -658,17 +658,11 @@ fn is_valid_root_object(bytes: &[u8]) -> bool {
 }
 
 fn is_empty_object(bytes: &[u8], span: (usize, usize)) -> bool {
-    span.1 >= span.0 + 2
-        && bytes[span.0] == b'{'
-        && bytes[span.1 - 1] == b'}'
-        && trim_ascii(&bytes[span.0 + 1..span.1 - 1]).is_empty()
+    span.1 >= span.0 + 2 && bytes[span.0] == b'{' && bytes[span.1 - 1] == b'}' && trim_ascii(&bytes[span.0 + 1..span.1 - 1]).is_empty()
 }
 
 fn is_single_one_array(bytes: &[u8], span: (usize, usize)) -> bool {
-    span.1 >= span.0 + 2
-        && bytes[span.0] == b'['
-        && bytes[span.1 - 1] == b']'
-        && trim_ascii(&bytes[span.0 + 1..span.1 - 1]) == b"1"
+    span.1 >= span.0 + 2 && bytes[span.0] == b'[' && bytes[span.1 - 1] == b']' && trim_ascii(&bytes[span.0 + 1..span.1 - 1]) == b"1"
 }
 
 #[cfg(test)]
@@ -676,35 +670,17 @@ mod tests {
     use super::*;
     use std::os::unix::fs::symlink;
 
-    fn patch_str(input: &str) -> PatchOutcome {
-        patch_preferences_bytes(input.as_bytes())
-    }
+    fn patch_str(input: &str) -> PatchOutcome { patch_preferences_bytes(input.as_bytes()) }
 
     #[test]
     fn test_patch_existing_profile_enforces_anti1211_and_preserves_other_keys() {
-        let raw = r#"{
-            "account_info": [{"email": "user@example.com", "note": "escaped \"quote\" \\"}],
-            "extensions": {
-                "settings": {
-                    "hgnhmoommlnhfljgoijnplbefookaepa": {"disable_reasons": [], "path": "/ext"},
-                    "blockjmkbacgjkknlgpkjjiijinjdanf": {"disable_reasons": [], "location": 5, "preferences": {"a": false}}
-                }
-            },
-            "helium": {"noise": {"enabled": true, "canvas": true}, "services": {"enabled": false}},
-            "net": {"http_server_properties": {}, "network_prediction_options": 2},
-            "profile": {"name": "GeminiLite", "cookie_controls_mode": 1},
-            "safebrowsing": {"enabled": true, "scout_reporting_enabled": false}
-        }"#;
+        let raw = r#"{"account_info":[{"email":"user@example.com","note":"escaped \"quote\" \\"}],"extensions":{"settings":{"hgnhmoommlnhfljgoijnplbefookaepa":{"disable_reasons":[],"path":"/ext"},"blockjmkbacgjkknlgpkjjiijinjdanf":{"disable_reasons":[],"location":5,"preferences":{"a":false}}}},"helium":{"noise":{"enabled":true,"canvas":true},"services":{"enabled":false}},"net":{"http_server_properties":{},"network_prediction_options":2},"profile":{"name":"GeminiLite","cookie_controls_mode":1},"safebrowsing":{"enabled":true,"scout_reporting_enabled":false}}"#;
         let PatchOutcome::Patched(patched) = patch_str(raw) else { panic!("expected Patched") };
         let s = String::from_utf8(patched).unwrap();
         assert!(is_valid_root_object(s.as_bytes()));
         for kept in [
-            r#""email": "user@example.com""#,
-            r#""name": "GeminiLite""#,
-            "hgnhmoommlnhfljgoijnplbefookaepa",
-            r#""services": {"enabled": false}"#,
-            r#""http_server_properties": {}"#,
-            r#""scout_reporting_enabled": false"#,
+            r#""email":"user@example.com""#, r#""name":"GeminiLite""#, "hgnhmoommlnhfljgoijnplbefookaepa",
+            r#""services":{"enabled":false}"#, r#""http_server_properties":{}"#, r#""scout_reporting_enabled":false"#,
         ] {
             assert!(s.contains(kept), "missing {kept}");
         }
