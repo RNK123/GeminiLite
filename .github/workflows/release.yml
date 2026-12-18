@@ -71,7 +71,7 @@ jobs:
           cp target/release/gemini-lite "${STAGE}/gemini-lite"
           cp -r extension assets install.sh Makefile LICENSE README.md "${STAGE}/"
           tar -C dist-release -czf "dist-release/gemini-lite-v${VERSION}-linux-x86_64.tar.gz" "gemini-lite-v${VERSION}-linux-x86_64"
-          (cd extension && zip -rq "../dist-release/gemini-lite-v${VERSION}-extension.zip" manifest.json rules.json perf.js clean.css clean.js background.js links.js)
+          (cd extension && zip -rq "../dist-release/gemini-lite-v${VERSION}-extension.zip" manifest.json rules.json perf.js clean.css clean-rules.js clean.js background.js links.js)
           (cd dist-release && sha256sum "gemini-lite-v${VERSION}-linux-x86_64.tar.gz" "gemini-lite-v${VERSION}-extension.zip" > SHA256SUMS.txt)
 
       - name: Publish GitHub Release
