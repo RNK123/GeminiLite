@@ -387,20 +387,28 @@ html:not(.gl-raw-ui) {
   }
 
   /* 5. Shadow removal, VRAM hygiene, scroll isolation & targeted containment */
-  & bard-sidenav, & .sidenav-with-history-container, & .full-width-input, & .input-box-shadow, & .lm-input-redesign {
+  & bard-sidenav, & .sidenav-with-history-container, & .full-width-input, & .input-box-shadow, & .lm-input-redesign,
+  & .mat-mdc-card, & .mdc-card, & .mat-mdc-tooltip-surface, & .ec-hover-card {
     box-shadow: none !important;
   }
 
   & .mdc-text-field, & .mdc-floating-label,
-  & .mat-mdc-radio-button .mdc-radio, & .mat-mdc-list-option .mdc-radio, & .circle-group {
+  & .mat-mdc-radio-button .mdc-radio, & .mat-mdc-list-option .mdc-radio, & .circle-group,
+  & .mat-mdc-menu-panel, & .cdk-overlay-pane, & bard-sidenav, & .chat-container, & infinite-scroller,
+  & .sidenav-with-history-container .chat-history {
     will-change: auto !important;
   }
-
-  & .sidenav-with-history-container .chat-history { will-change: auto !important; }
 
   & .conversation-container:not(.mcp-pseudo-fullscreen-active-turn):not(:last-child) {
     content-visibility: auto;
     contain-intrinsic-size: auto 500px;
+  }
+
+  & bard-sidenav .conversation,
+  & bard-sidenav [data-test-id="conversation"],
+  & gem-nav-list-item {
+    content-visibility: auto;
+    contain-intrinsic-size: auto 40px;
   }
 
   & infinite-scroller, & .sidenav-with-history-container .chat-history, & .chat-container, & bard-sidenav-content {
@@ -408,8 +416,11 @@ html:not(.gl-raw-ui) {
     scroll-behavior: auto !important;
   }
 
-  & bard-sidenav, & .sidenav-with-history-container, & .sidenav-with-history-container .chat-history,
-  & infinite-scroller, & gem-nav-list-item, & code-block, & table-block,
+  & code-block, & table-block, & infinite-scroller, & .sidenav-with-history-container .chat-history {
+    contain: layout style paint;
+  }
+
+  & bard-sidenav, & .sidenav-with-history-container, & gem-nav-list-item,
   & user-query, & model-thoughts, & thinking-card, & response-footer, & message-actions,
   & structured-content-container, & .thoughts-content,
   & :is(model-response, message-content) pre, & :is(model-response, message-content) table {

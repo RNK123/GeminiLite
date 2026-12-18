@@ -14,7 +14,9 @@
         "doubleclick.net",
         "googlesyndication.com",
         "googleadservices.com",
-        "adservice.google.com"
+        "adservice.google.com",
+        "hats.google.com",
+        "fundingchoicesmessages.google.com"
       ]
     }
   },
@@ -25,5 +27,6 @@
   { "id": 6, "priority": 1, "action": { "type": "block" }, "condition": { "urlFilter": "||www.gstatic.com/feedback/", "initiatorDomains": ["gemini.google.com"], "excludedResourceTypes": ["main_frame"] } },
   { "id": 7, "priority": 1, "action": { "type": "block" }, "condition": { "urlFilter": "||gstatic.com/uservoice/", "initiatorDomains": ["gemini.google.com"], "excludedResourceTypes": ["main_frame"] } },
   { "id": 8, "priority": 1, "action": { "type": "block" }, "condition": { "urlFilter": "||support.google.com/inproduct_help/", "initiatorDomains": ["gemini.google.com"], "excludedResourceTypes": ["main_frame"] } },
-  { "id": 9, "priority": 1, "action": { "type": "block" }, "condition": { "urlFilter": "||support.google.com/inapp/", "initiatorDomains": ["gemini.google.com"], "excludedResourceTypes": ["main_frame"] } }
+  { "id": 9, "priority": 1, "action": { "type": "block" }, "condition": { "urlFilter": "||support.google.com/inapp/", "initiatorDomains": ["gemini.google.com"], "excludedResourceTypes": ["main_frame"] } },
+  { "id": 10, "priority": 1, "action": { "type": "block" }, "condition": { "urlFilter": "||www.google.com/insights/consumersurveys/", "initiatorDomains": ["gemini.google.com"], "excludedResourceTypes": ["main_frame"] } }
 ]

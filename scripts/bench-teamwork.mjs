@@ -481,9 +481,12 @@ async function main() {
   const { runs, json, skipBuild } = parseArgs(process.argv.slice(2));
 
   const perfJs = fs.readFileSync(path.join(EXT_DIR, 'perf.js'), 'utf8');
-  const cleanJs = fs.readFileSync(path.join(EXT_DIR, 'clean.js'), 'utf8');
+  const cleanJs =
+    fs.readFileSync(path.join(EXT_DIR, 'clean-rules.js'), 'utf8') +
+    '\n' +
+    fs.readFileSync(path.join(EXT_DIR, 'clean.js'), 'utf8');
   const cleanCss = fs.readFileSync(path.join(EXT_DIR, 'clean.css'), 'utf8');
-  const extBytes = ['perf.js', 'clean.js', 'clean.css', 'background.js', 'links.js'].reduce(
+  const extBytes = ['perf.js', 'clean-rules.js', 'clean.js', 'clean.css', 'background.js', 'links.js'].reduce(
     (acc, f) => acc + fs.statSync(path.join(EXT_DIR, f)).size,
     0
   );

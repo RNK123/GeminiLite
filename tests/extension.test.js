@@ -46,8 +46,17 @@ test("manifest.json: valid MV3, deterministic key, background worker, expected c
   assert.strictEqual(m.content_scripts.length, 1, "all content scripts must run in a single isolated-world entry (anti-1211)");
   assert.strictEqual(m.content_scripts.some((cs) => cs.world === "MAIN"), false, "MAIN world scripts are forbidden (anti-1211)");
   assert.deepStrictEqual(m.content_scripts[0].css, ["clean.css"]);
-  assert.deepStrictEqual(m.content_scripts[0].js, ["perf.js", "clean.js", "links.js"]);
+  assert.deepStrictEqual(m.content_scripts[0].js, ["perf.js", "clean-rules.js", "clean.js", "links.js"]);
   assert.strictEqual(m.content_scripts[0].run_at, "document_start");
+});
+
+test("extension modularity: every extension JS file stays under 800 lines", () => {
+  const jsFiles = fs.readdirSync(EXT_DIR).filter((f) => f.endsWith(".js"));
+  assert(jsFiles.includes("clean-rules.js") && jsFiles.includes("clean.js"));
+  for (const f of jsFiles) {
+    const lines = readExt(f).split("\n").length;
+    assert(lines < 800, `extension/${f} has ${lines} lines (must stay < 800)`);
+  }
 });
 
 test("manifest.json & Makefile EXT_FILES: 100% synced with extension/ directory", () => {
@@ -82,7 +91,7 @@ test("manifest.json & Makefile EXT_FILES: 100% synced with extension/ directory"
 
 test("rules.json: valid DNR rules, unique IDs, third-party ad domains only, first-party Google RPCs never blocked", () => {
   const rules = JSON.parse(readExt("rules.json"));
-  assert(Array.isArray(rules) && rules.length === 9, "expected 9 sequential DNR rules");
+  assert(Array.isArray(rules) && rules.length === 10, "expected 10 sequential DNR rules");
 
   const ids = new Set();
   rules.forEach((r, idx) => {
@@ -108,11 +117,14 @@ test("rules.json: valid DNR rules, unique IDs, third-party ad domains only, firs
     "googlesyndication.com",
     "googleadservices.com",
     "adservice.google.com",
+    "hats.google.com",
+    "fundingchoicesmessages.google.com",
   ];
   assert.deepStrictEqual(domainRule.condition.requestDomains, expectedDomains);
   for (const neverBlock of [
     "www.gstatic.com",
     "gstatic.com",
+    "fonts.gstatic.com",
     "waa-pa.clients6.google.com",
     "jnn-pa.googleapis.com",
     "signaler-pa.clients6.google.com",
@@ -133,6 +145,7 @@ test("rules.json: valid DNR rules, unique IDs, third-party ad domains only, firs
     "||google.com/ccm/collect",
     "||www.google.com/tools/feedback/",
     "||support.google.com/inapp/",
+    "||www.google.com/insights/consumersurveys/",
   ]) {
     assert(urlFilters.includes(required), `missing urlFilter ${required}`);
   }
@@ -225,6 +238,11 @@ test("clean.css: balanced braces, strictly gl-raw-ui scoped, Dark/Light tokens &
   assert(css.includes("scroll-behavior: auto !important;"), "clean.css must disable smooth scroll lag during streaming");
   assert(css.includes("& model-response, & response-container, & message-content"), "clean.css must clamp streaming response animation durations to 1ms");
   assert(css.includes("& model-thoughts .animated-content"), "clean.css must strip reveal masks on model thoughts");
+  assert(css.includes("contain-intrinsic-size: auto 40px;"), "clean.css must virtualize offscreen sidebar items");
+  assert(css.includes('bard-sidenav [data-test-id="conversation"]'), "clean.css must target explicit sidebar conversation selector");
+  assert(css.includes("contain: layout style paint;"), "clean.css must apply paint containment to clipped containers");
+  assert(css.includes(".mat-mdc-card") && css.includes(".ec-hover-card"), "clean.css must strip redundant card/tooltip shadows");
+  assert(css.includes(".mat-mdc-menu-panel, & .cdk-overlay-pane, & bard-sidenav, & .chat-container, & infinite-scroller"), "clean.css must demote idle GPU layers");
 });
 
 // ============================================================================
@@ -470,6 +488,21 @@ class MockElement extends MockNode {
     if (this.lastChild) this.lastChild.nextSibling = child;
     else this.firstChild = child;
     this.lastChild = child;
+    return child;
+  }
+  removeChild(child) {
+    if (child.previousSibling) child.previousSibling.nextSibling = child.nextSibling;
+    else this.firstChild = child.nextSibling;
+    if (child.nextSibling) child.nextSibling.previousSibling = child.previousSibling;
+    else this.lastChild = child.previousSibling;
+    child.parentElement = null;
+    child.previousSibling = null;
+    child.nextSibling = null;
+    const markDisconnected = (n) => {
+      if (n.nodeType === 1) n.isConnected = false;
+      for (let c = n.firstChild; c; c = c.nextSibling) markDisconnected(c);
+    };
+    markDisconnected(child);
     return child;
   }
   getAttribute(k) { return this._attrs.has(k) ? this._attrs.get(k) : null; }
@@ -1265,6 +1298,31 @@ test("background.js: routes messages & Gemini child tabs to native host with ded
   for (const { fn } of [...timers.values()]) fn();
   assert.strictEqual(listeners.onUpdated.length, 0);
   assert.strictEqual(listeners.onRemoved.length, 0);
+
+  // 5. recentUrls dedup map is capped at 64 entries within DEDUP_WINDOW_MS
+  const beforeCapCalls = nativeCalls.length;
+  for (let i = 0; i < 70; i++) {
+    listeners.onMessage[0](
+      { type: "openExternal", url: `https://cap-test.example/p/${i}` },
+      { tab: { url: "https://gemini.google.com/app" } },
+      () => {}
+    );
+  }
+  assert.strictEqual(nativeCalls.length, beforeCapCalls + 70, "70 distinct URLs should each open once");
+  // Most recent URL (index 69) is still inside the 64-entry window -> deduped
+  listeners.onMessage[0](
+    { type: "openExternal", url: "https://cap-test.example/p/69" },
+    { tab: { url: "https://gemini.google.com/app" } },
+    () => {}
+  );
+  assert.strictEqual(nativeCalls.length, beforeCapCalls + 70, "most recent URL must still be deduplicated");
+  // Oldest URL (index 0) was evicted when size exceeded 64 -> opens again
+  listeners.onMessage[0](
+    { type: "openExternal", url: "https://cap-test.example/p/0" },
+    { tab: { url: "https://gemini.google.com/app" } },
+    () => {}
+  );
+  assert.strictEqual(nativeCalls.length, beforeCapCalls + 71, "oldest URL past 64-entry cap must be evicted");
 });
 
 // ============================================================================
@@ -1316,6 +1374,78 @@ test("regressions: leaf mat-list-item & streaming ZONE_SKIP fast-path", () => {
     mainObserved.some((o) => o.target === sidenav && o.config && o.config.subtree === true),
     "bard-sidenav zone must keep subtree observation"
   );
+});
+
+// ============================================================================
+// 18. SMI integer hashing, topLevelNodes fast-path & disconnected ref cleanup
+// ============================================================================
+test("clean-rules.js & clean.js: 32-bit SMI hashing, topLevelNodes fast-path & disconnected DOM ref cleanup", () => {
+  const html = el("html");
+  const body = el("body");
+  html.appendChild(body);
+
+  const oldHeader = el("header", {}, [], el("a", { "aria-label": "Applications Google" }, [], "Apps"));
+  const oldInput = el("input-area-v2", {}, []);
+  const oldDisclaimer = el("div", {}, [], "Gemini can make mistakes");
+  const oldWrap = el("input-container", {}, [], oldInput, oldDisclaimer);
+  const oldOverlay = el("div", {}, ["cdk-overlay-container"]);
+  body.appendChild(oldHeader);
+  body.appendChild(oldWrap);
+  body.appendChild(oldOverlay);
+
+  const env = createCleanEnv(html, { runIdleImmediately: false });
+  const R = env.sandbox.__glCleanRules;
+  assert(R, "clean-rules.js must expose __glCleanRules in isolated world");
+
+  // 1. SMI integer hashing (no heap string signatures)
+  const emptyEl = el("div");
+  const textEl = el("span", {}, [], "Nouvelle discussion");
+  const multiEl = el("div", {}, [], el("span", {}, [], "Hello"), el("span", {}, [], "World"));
+  assert.strictEqual(R.fastTextSig(emptyEl), 0);
+  assert.strictEqual(typeof R.fastTextSig(textEl), "number");
+  assert.strictEqual(R.fastTextSig(textEl) | 0, R.fastTextSig(textEl), "fastTextSig must return a 32-bit integer");
+  assert.strictEqual(typeof R.fastTextSig(multiEl), "number");
+  assert.notStrictEqual(R.fastTextSig(textEl), R.fastTextSig(multiEl));
+  // Field-boundary separation: ("a", "") !== ("", "a")
+  const h1 = R.hashStr(R.hashStr(0, "a"), "");
+  const h2 = R.hashStr(R.hashStr(0, ""), "a");
+  assert.strictEqual(typeof h1, "number");
+  assert.notStrictEqual(h1, h2, "hashStr must distinguish field boundaries");
+
+  // 2. topLevelNodes fast-path (len <= 4) and Set path (len > 4)
+  const rootA = el("div");
+  const childA = el("div");
+  rootA.appendChild(childA);
+  const rootB = el("div");
+  const rootC = el("div");
+  const rootD = el("div");
+  const rootE = el("div");
+  assert.deepStrictEqual(Array.from(R.topLevelNodes([rootA, childA, rootB])), [rootA, rootB]);
+  assert.deepStrictEqual(Array.from(R.topLevelNodes([rootA, childA, rootB, rootC, rootD, rootE])), [rootA, rootB, rootC, rootD, rootE]);
+
+  // 3. Disconnected cached DOM refs are pruned across SPA navigation and new nodes are cleaned
+  assert(isHidden(oldHeader.firstElementChild), "old header apps button hidden initially");
+  assert(isHidden(oldDisclaimer), "old disclaimer hidden initially");
+  body.removeChild(oldHeader);
+  body.removeChild(oldWrap);
+  body.removeChild(oldOverlay);
+  assert.strictEqual(oldHeader.isConnected, false);
+  assert.strictEqual(oldInput.isConnected, false);
+  assert.strictEqual(oldOverlay.isConnected, false);
+
+  // Trigger idle pass with all old refs disconnected -> must re-run fullPass cleanly without throwing
+  for (const cb of env.idleCallbacks) cb();
+
+  // Mount fresh SPA header + input container + disclaimer and verify clean pass handles them
+  const newHeader = el("header", {}, [], el("button", { "aria-label": "Google Apps" }, [], "Apps"));
+  const newInput = el("input-area-v2", {}, []);
+  const newDisclaimer = el("div", {}, [], "Gemini est une IA et peut se tromper");
+  const newWrap = el("input-container", {}, [], newInput, newDisclaimer);
+  body.appendChild(newHeader);
+  body.appendChild(newWrap);
+  env.observers[0].cb([{ type: "childList", target: body, addedNodes: [newHeader, newWrap] }]);
+  assert(isHidden(newHeader.firstElementChild), "new SPA header apps button must be hidden");
+  assert(isHidden(newDisclaimer), "new SPA disclaimer must be hidden");
 });
 
 console.log(`All ${passed} extension tests passed.`);

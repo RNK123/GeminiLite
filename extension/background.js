@@ -2,6 +2,7 @@
 
 const NATIVE_HOST = "com.geminilite.opener";
 const DEDUP_WINDOW_MS = 1500;
+const MAX_RECENT_URLS = 64;
 const CHILD_TAB_TTL_MS = 15000;
 const AUTH_HOSTS = new Set([
   "accounts.google.com",
@@ -43,6 +44,9 @@ function openExternal(url) {
   const nowMs = Date.now();
   if (recentUrls.size > 0) pruneMapByAge(recentUrls, DEDUP_WINDOW_MS, nowMs);
   if (recentUrls.has(url)) return true;
+  while (recentUrls.size >= MAX_RECENT_URLS) {
+    recentUrls.delete(recentUrls.keys().next().value);
+  }
   recentUrls.set(url, nowMs);
   try {
     quiet(chrome.runtime.sendNativeMessage(NATIVE_HOST, { url }));
