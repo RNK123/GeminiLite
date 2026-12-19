@@ -479,6 +479,8 @@ fn build_direct_args(
                 }
             }
         }
+        // Prevent Mesa/Wayland ANGLE partial-swap stale double-buffer jitter on localized repaints (typing).
+        merger.push_unique("--ui-disable-partial-swap");
     } else {
         for feat in GPU_FEATURES {
             if !FlagMerger::has_feature(&merger.disable_features, feat) {
@@ -613,7 +615,7 @@ mod tests {
         assert!(!has(&args, "--in-process-gpu") && !has(&args, "--disable-site-isolation-trials"));
         assert!(has(&args, "--ui-toolkit=fallback") && has(&args, "--enable-wayland-ime") && has(&args, "--force-dark-mode"));
         assert!(count_prefix(&args, "--ozone-platform") == 1 && has(&args, "--ozone-platform=wayland"));
-        assert!(has(&args, "--use-gl=angle") && has(&args, "--use-angle=gl-egl"));
+        assert!(has(&args, "--use-gl=angle") && has(&args, "--use-angle=gl-egl") && has(&args, "--ui-disable-partial-swap"));
         assert!(has(&args, "--disable-client-side-phishing-detection") && has(&args, "--disable-domain-reliability"));
         assert!(count_prefix(&args, "--force-gpu-mem-available-mb=") == 0 && has(&args, "--gpu-rasterization-msaa-sample-count=0") && has(&args, "--num-raster-threads=4"));
 
@@ -706,7 +708,7 @@ mod tests {
         }
 
         let args_no_wl = build_direct_args(ISO_APP, vec![], ext, prof, false, PortalTheme::Dark, true);
-        assert!(has(&args_no_wl, "--ozone-platform-hint=auto") && !has(&args_no_wl, "--ui-toolkit=fallback"));
+        assert!(has(&args_no_wl, "--ozone-platform-hint=auto") && !has(&args_no_wl, "--ui-toolkit=fallback") && !has(&args_no_wl, "--ui-disable-partial-swap"));
         assert!(count_prefix(&args_no_wl, "--disk-cache-dir=") == 0 && has(&args_no_wl, "--disk-cache-size=67108864"));
     }
 
