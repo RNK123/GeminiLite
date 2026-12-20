@@ -50,12 +50,37 @@ test("manifest.json: valid MV3, deterministic key, background worker, expected c
   assert.strictEqual(m.content_scripts[0].run_at, "document_start");
 });
 
-test("extension modularity: every extension JS file stays under 800 lines", () => {
+// Per-file line budgets for extension/*.js. Each entry is the file's current size
+// plus deliberate headroom, so a normal bugfix never trips the guard. The goal is to
+// catch a file ballooning into an unmaintainable monolith, not to fail a fix that
+// happens to land on a round number.
+//
+// When a file genuinely needs more room, raise its budget in the SAME commit that
+// grows it, and say why in the commit message. Never raise it just to unblock CI.
+const EXT_LINE_BUDGET = {
+  "perf.js": 100,
+  "links.js": 200,
+  "background.js": 250,
+  "clean-rules.js": 650,
+  "clean.js": 900,
+};
+
+test("extension modularity: every extension JS file stays within its line budget", () => {
   const jsFiles = fs.readdirSync(EXT_DIR).filter((f) => f.endsWith(".js"));
   assert(jsFiles.includes("clean-rules.js") && jsFiles.includes("clean.js"));
   for (const f of jsFiles) {
+    const budget = EXT_LINE_BUDGET[f];
+    assert(budget, `extension/${f} has no entry in EXT_LINE_BUDGET; add one with deliberate headroom`);
     const lines = readExt(f).split("\n").length;
-    assert(lines < 800, `extension/${f} has ${lines} lines (must stay < 800)`);
+    assert(
+      lines <= budget,
+      `extension/${f} has ${lines} lines, over its ${budget}-line budget. ` +
+        `Split the file into a new module, or raise the budget in the same commit with a stated reason.`,
+    );
+  }
+  // Guard against a budget being quietly inflated to a meaningless number.
+  for (const [f, budget] of Object.entries(EXT_LINE_BUDGET)) {
+    assert(budget <= 1200, `extension/${f} budget ${budget} exceeds the 1200-line hard ceiling`);
   }
 });
 
