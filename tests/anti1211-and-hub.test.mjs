@@ -205,7 +205,8 @@ test("Rust launcher invariants: zero dependencies, src/*.rs within per-file line
   for (const f of rsFiles) {
     const budget = SRC_LINE_BUDGET[f];
     assert.ok(budget, `src/${f} has no entry in SRC_LINE_BUDGET; add one with deliberate headroom`);
-    const lines = fs.readFileSync(path.join(srcDir, f), "utf8").split("\n").length;
+    // Count real lines: a trailing newline would otherwise add a phantom empty line.
+    const lines = fs.readFileSync(path.join(srcDir, f), "utf8").replace(/\n$/, "").split("\n").length;
     assert.ok(
       lines <= budget,
       `src/${f} has ${lines} lines, over its ${budget}-line budget. ` +

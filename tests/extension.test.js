@@ -71,7 +71,8 @@ test("extension modularity: every extension JS file stays within its line budget
   for (const f of jsFiles) {
     const budget = EXT_LINE_BUDGET[f];
     assert(budget, `extension/${f} has no entry in EXT_LINE_BUDGET; add one with deliberate headroom`);
-    const lines = readExt(f).split("\n").length;
+    // Count real lines: a trailing newline would otherwise add a phantom empty line.
+    const lines = readExt(f).replace(/\n$/, "").split("\n").length;
     assert(
       lines <= budget,
       `extension/${f} has ${lines} lines, over its ${budget}-line budget. ` +
