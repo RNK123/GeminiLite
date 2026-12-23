@@ -1593,4 +1593,49 @@ test("background.js: onCreated fast-returns without tabs.get for internal/Gemini
   assert.strictEqual(nativeCalls.length, 0, "oversized URL must never reach the native host");
 });
 
+test("clean.js: one-shot observer sets gl-input-ready on late-hydrated empty input-area-v2 and disconnects", () => {
+  const html = el("html");
+  const body = el("body");
+  html.appendChild(body);
+  const env = createCleanEnv(html, { runIdleImmediately: false });
+
+  // Mount empty <input-area-v2> first (no <rich-textarea> or [contenteditable="true"] yet)
+  const inp = el("input-area-v2", {}, []);
+  body.appendChild(inp);
+  env.observers[0].cb([{ type: "childList", target: body, addedNodes: [inp] }]);
+  assert(!inp.classList.contains("gl-input-ready"), "empty input-area-v2 must not yet be marked ready");
+
+  const oneShot = env.observers.find((o) => o.observed.some((e) => e.target === inp));
+  assert(oneShot, "expected a one-shot MutationObserver attached to empty input-area-v2");
+  assert(!oneShot.disconnected, "one-shot observer must stay active until editor mounts");
+
+  // Angular later inserts <rich-textarea> inside <input-area-v2>
+  inp.appendChild(el("rich-textarea", {}, []));
+  oneShot.cb([{ type: "childList", target: inp, addedNodes: inp.children }]);
+  assert(inp.classList.contains("gl-input-ready"), "input-area-v2 must get gl-input-ready once rich-textarea mounts");
+  assert(html.classList.contains("gl-input-ready"), "documentElement must get gl-input-ready once editor mounts");
+  assert.strictEqual(oneShot.disconnected, true, "one-shot observer must disconnect after marking ready");
+});
+
+test("clean.js: wrapper div containing input-area-v2 gets gl-input-ready on SPA swap even when old parent stays connected", () => {
+  const html = el("html");
+  const body = el("body");
+  html.appendChild(body);
+  const oldParent = el("input-container", {}, []);
+  const oldInp = el("input-area-v2", {}, []); // intentionally empty / unready
+  oldParent.appendChild(oldInp);
+  body.appendChild(oldParent);
+  const env = createCleanEnv(html, { runIdleImmediately: false });
+  assert.strictEqual(oldParent.isConnected, true);
+  assert(!oldInp.classList.contains("gl-input-ready"));
+
+  // SPA swap inserts a wrapper <div><input-area-v2><rich-textarea></rich-textarea></input-area-v2></div>
+  const newInp = el("input-area-v2", {}, [], el("rich-textarea", {}, []));
+  const wrapper = el("div", {}, [], newInp);
+  body.appendChild(wrapper);
+  env.observers[0].cb([{ type: "childList", target: body, addedNodes: [wrapper] }]);
+  assert(newInp.classList.contains("gl-input-ready"), "nested input-area-v2 inside SPA wrapper must get gl-input-ready");
+  assert(html.classList.contains("gl-input-ready"), "documentElement must get gl-input-ready after SPA wrapper swap");
+});
+
 console.log(`All ${passed} extension tests passed.`);

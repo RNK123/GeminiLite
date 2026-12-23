@@ -74,6 +74,9 @@ uninstall:
 			-e '\|^--load-extension=$(EXTDIR)$$|d' \
 			-e '\|^# GeminiLite native Wayland|d' \
 			-e '\|^--ozone-platform-hint=auto$$|d' \
+			`# Legacy GPU acceleration flags from older GeminiLite versions` \
+			-e '\|^# GeminiLite GPU acceleration|d' \
+			-e '\|^--enable-features=Vulkan,DefaultANGLEVulkan,VulkanFromANGLE$$|d' \
 			-e '\|^--enable-gpu-rasterization$$|d' \
 			-e '\|^--enable-zero-copy$$|d' \
 			"$(FLAGS_CONF)"; \

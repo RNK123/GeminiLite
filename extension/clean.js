@@ -32,7 +32,9 @@
     cachedInputEl: null,
     cachedInputParent: null,
     mainObs: null,
-    scopedTextObs: null
+    scopedTextObs: null,
+    inputReadyObs: null,
+    inputReadyObsTarget: null
   };
 
   const hiddenEls = new WeakSet();
@@ -66,13 +68,49 @@
     return true;
   }
 
+  function disconnectInputReadyObs() {
+    if (state.inputReadyObs) {
+      try { state.inputReadyObs.disconnect(); } catch (_) {}
+      state.inputReadyObs = null;
+      state.inputReadyObsTarget = null;
+    }
+  }
+
+  function ensureInputReady(inp) {
+    if (!inp || inp.nodeType !== 1 || inp.tagName !== "INPUT-AREA-V2") return false;
+    if (syncInputReady(inp)) {
+      if (state.inputReadyObsTarget === inp) disconnectInputReadyObs();
+      return true;
+    }
+    if (isRawUi() || inp.isConnected === false || typeof MutationObserver !== "function") return false;
+    if (state.inputReadyObsTarget === inp && state.inputReadyObs) return false;
+    disconnectInputReadyObs();
+    const obs = new MutationObserver(() => {
+      if (inp.isConnected === false || syncInputReady(inp)) {
+        try { obs.disconnect(); } catch (_) {}
+        if (state.inputReadyObs === obs) {
+          state.inputReadyObs = null;
+          state.inputReadyObsTarget = null;
+        }
+      }
+    });
+    state.inputReadyObs = obs;
+    state.inputReadyObsTarget = inp;
+    try { obs.observe(inp, { childList: true, subtree: true }); } catch (_) { disconnectInputReadyObs(); }
+    return false;
+  }
+
   function pruneDisconnectedRefs() {
     if (state.cachedOverlay && !state.cachedOverlay.isConnected) state.cachedOverlay = null;
     if (state.cachedHeader && !state.cachedHeader.isConnected) state.cachedHeader = null;
     if (state.cachedInputEl && !state.cachedInputEl.isConnected) {
       state.cachedInputEl = null;
+      disconnectInputReadyObs();
       const de = docEl();
       if (de && de.classList && typeof de.classList.remove === "function") de.classList.remove("gl-input-ready");
+    }
+    if (state.inputReadyObs && (!state.inputReadyObsTarget || !state.inputReadyObsTarget.isConnected)) {
+      disconnectInputReadyObs();
     }
     if (state.cachedInputParent && !state.cachedInputParent.isConnected) state.cachedInputParent = null;
   }
@@ -351,7 +389,10 @@
       const explicit = document.querySelectorAll(DISCLAIMER_SEL);
       for (let i = 0; i < explicit.length; i++) hideEl(explicit[i]);
     }
-    if (state.cachedInputEl && !state.cachedInputEl.isConnected) state.cachedInputEl = null;
+    if (state.cachedInputEl && !state.cachedInputEl.isConnected) {
+      state.cachedInputEl = null;
+      disconnectInputReadyObs();
+    }
     if (state.cachedInputParent && !state.cachedInputParent.isConnected) state.cachedInputParent = null;
     let inp = state.cachedInputEl;
     if (!inp || inp.tagName === "INPUT-CONTAINER") {
@@ -360,7 +401,9 @@
       else if (!inp) inp = document.querySelector("input-container");
       if (!inp) return;
       state.cachedInputEl = inp;
-      syncInputReady(inp);
+      ensureInputReady(inp);
+    } else {
+      ensureInputReady(inp);
     }
     let child = inp;
     let container = inp.parentElement;
@@ -606,11 +649,11 @@
         if (tag === "INPUT-AREA-V2") {
           ssrPlaceholderDone = true;
           state.cachedInputEl = n;
-          syncInputReady(n);
+          ensureInputReady(n);
         } else if (!ssrPlaceholderDone && (tag === "TEXTAREA" || n.childElementCount > 0)) {
           syncSsrPlaceholder(n);
         } else if (tag === "RICH-TEXTAREA" || (n.getAttribute && n.getAttribute("contenteditable") === "true")) {
-          if (state.cachedInputEl && state.cachedInputEl.isConnected) syncInputReady(state.cachedInputEl);
+          if (state.cachedInputEl && state.cachedInputEl.isConnected) ensureInputReady(state.cachedInputEl);
         }
         if (hasClass(n, "cdk-overlay-container")) {
           state.cachedOverlay = n; observeSubtree(n); observeTextRoot(n); mutFlags.overlay = true; continue;
@@ -623,6 +666,20 @@
         if (n.childElementCount === 0) {
           if (INPUT_TAGS.has(n.tagName)) mutFlags.disclaimer = true;
           continue;
+        }
+        if (
+          tag !== "INPUT-AREA-V2" &&
+          (!state.cachedInputEl ||
+            !state.cachedInputEl.isConnected ||
+            !(state.cachedInputEl.classList && state.cachedInputEl.classList.contains("gl-input-ready"))) &&
+          typeof n.querySelector === "function"
+        ) {
+          const nestedInp = n.querySelector("input-area-v2");
+          if (nestedInp) {
+            ssrPlaceholderDone = true;
+            state.cachedInputEl = nestedInp;
+            ensureInputReady(nestedInp);
+          }
         }
         if (!mutFlags.overlay && n.querySelector(MENU_PANEL_SEL)) mutFlags.overlay = true;
 

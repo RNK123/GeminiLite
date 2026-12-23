@@ -24,8 +24,7 @@ const MALLOC_ARENA_MAX_DEFAULT: &str = "2";
 // Vulkan is incompatible with --ozone-platform=wayland in Helium 158; applied on X11 only.
 const GPU_FEATURES: &[&str] = &["Vulkan", "DefaultANGLEVulkan", "VulkanFromANGLE"];
 
-// Features that MUST stay disabled in the isolated Gemini profile even if present in user/system flags,
-// preventing Helium anti-fingerprinting noise, tab freezing, and broken DBSC deferral from causing (1211).
+// Disabled in isolated Gemini profile to prevent Helium noise/freezing/DBSC (1211).
 const ANTI_1211_FORCED_DISABLED: &[&str] = &[
     "HeliumNoise", "HeliumNoiseCanvas", "HeliumNoiseAudio", "HeliumNoiseCpuCores",
     "ForceThirdPartyCookieBlocking", "InfiniteTabsFreezing", "CalculateNativeWinOcclusion",
@@ -33,13 +32,8 @@ const ANTI_1211_FORCED_DISABLED: &[&str] = &[
     "SpoofWebGLInfo", "RemoveClientHints", "ReducedSystemInfo",
     "NoReferrers", "NoCrossOriginReferrers", "MinimalReferrers", "GlobalPrivacyControlForce",
 ];
-
-// Verified against Helium 0.23.1.1 (Chromium 159):
-// - ANTI_1211_FORCED_DISABLED is chained with this list when building --disable-features=.
-// - Disables browser-chrome bloat, SpareRendererForSitePerProcess, AudioServiceOutOfProcess,
-//   and unused Chromium 159 subsystems while preserving Blink's MemoryCacheStrongReference,
-//   PartitionAllocLargeThreadCacheSize/Ring, and V8 JIT for BotGuard/WAA.
-// - NEVER disable `Ukm`: triggers an immediate SIGSEGV in Helium 0.23.1.1.
+// Verified on Helium 0.23.1.1 (Chromium 159); chained with ANTI_1211_FORCED_DISABLED.
+// NEVER disable `Ukm`: triggers SIGSEGV in Helium 0.23.1.1.
 const ISOLATED_DISABLE_FEATURES: &[&str] = &[
     "SpareRendererForSitePerProcess", "Prerender2", "BackForwardCache",
     "AudioServiceOutOfProcess", "OriginKeyedProcessesByDefault", "V8ScavengerHigherCapacity",
@@ -57,11 +51,8 @@ const ISOLATED_DISABLE_FEATURES: &[&str] = &[
     "Prewarm", "DsePreload2", "SpeculationRules", "WebNN", "MetricsReporting", "EnableDrDc",
 ];
 
-// Safe passive idle reclaimers only — never throttle hot PartitionAlloc thread caches/rings
-// or compress active Blink strings with Zstd (adds main-thread latency during AI streaming),
-// never enable Canvas2DHibernation*, IntensiveWakeUpThrottling, AlignWakeUps, MemoryPurgeOnFreeze,
-// or 2s V8MemoryReducerDelay (they cause error 1211), nor ANGLETrimMemory / ThrottleRepeatedNoDamageFrames
-// (they trigger Wayland GPU SIGTRAP crashes and frame stalls on static waiting states).
+// Passive idle reclaimers only (avoid PartitionAlloc/Zstd latency, Canvas2DHibernation*,
+// IntensiveWakeUpThrottling, AlignWakeUps, MemoryPurgeOnFreeze, V8MemoryReducerDelay, ANGLETrimMemory).
 const ISOLATED_ENABLE_FEATURES: &[&str] = &[
     "ReclaimOldPrepaintTiles", "ReclaimPrepaintTilesWhenIdle", "EvictionUnlocksResources",
     "MemoryCacheIntelligentPruning",
@@ -120,22 +111,20 @@ pub fn launch(
     let wayland_active = is_wayland_session();
     let has_vulkan_icd = mode.gpu_backend == GpuBackend::Vulkan && has_hardware_vulkan_icd();
     let default_arenas = default_malloc_arena_max(env::var_os("MALLOC_ARENA_MAX").as_deref());
+    let mut portal_theme_cache = portal_theme;
     let mut last_err = None;
     if Path::new(HELIUM_BIN).is_file() {
         let config_flags = load_system_and_user_flags();
-        let effective_portal_theme = if mode.isolated
-            && should_query_portal_theme(&config_flags, wayland_active, portal_theme)
-        {
-            dbus::query_portal_theme_oneshot()
-        } else {
-            portal_theme.unwrap_or(PortalTheme::Unavailable)
-        };
+        let effective_portal_theme = resolve_portal_theme(
+            mode.isolated, &config_flags, wayland_active, portal_theme_cache, dbus::query_portal_theme_oneshot,
+        );
+        if mode.isolated && should_query_portal_theme(&config_flags, wayland_active, portal_theme_cache) {
+            portal_theme_cache = Some(effective_portal_theme);
+        }
         let args = build_direct_args(
             mode, config_flags, ext_dir, profile_dir, wayland_active, effective_portal_theme, has_vulkan_icd,
         );
         let ld_path = build_ld_library_path(env::var("LD_LIBRARY_PATH").ok().as_deref());
-
-        // Direct POSIX execve: replaces gemini-lite without an extra fork().
         let mut cmd = Command::new(HELIUM_BIN);
         cmd.args(&args)
             .env("CHROME_VERSION_EXTRA", "Arch Linux")
@@ -149,12 +138,11 @@ pub fn launch(
         }
         last_err = Some(cmd.exec());
     }
-
-    // Fallback (only reached if direct exec failed or binary is missing).
     let fallback_args = if mode.isolated {
-        build_direct_args(
-            mode, Vec::new(), ext_dir, profile_dir, wayland_active, portal_theme.unwrap_or(PortalTheme::Unavailable), has_vulkan_icd,
-        )
+        let effective_portal_theme = resolve_portal_theme(
+            true, &[], wayland_active, portal_theme_cache, dbus::query_portal_theme_oneshot,
+        );
+        build_direct_args(mode, Vec::new(), ext_dir, profile_dir, wayland_active, effective_portal_theme, has_vulkan_icd)
     } else if mode.app_mode {
         vec![format!("--app={GEMINI_URL}")]
     } else {
@@ -453,14 +441,15 @@ fn flags_have_dark_override(flags: &[String]) -> bool {
     })
 }
 
-fn should_query_portal_theme(
-    config_flags: &[String],
-    wayland_active: bool,
-    preset: Option<PortalTheme>,
-) -> bool {
-    preset.is_none()
-        && flags_use_wayland(config_flags, wayland_active)
-        && !flags_have_dark_override(config_flags)
+fn should_query_portal_theme(config_flags: &[String], wayland_active: bool, preset: Option<PortalTheme>) -> bool {
+    preset.is_none() && flags_use_wayland(config_flags, wayland_active) && !flags_have_dark_override(config_flags)
+}
+fn resolve_portal_theme(
+    isolated: bool, config_flags: &[String], wayland_active: bool, preset: Option<PortalTheme>,
+    query: impl FnOnce() -> PortalTheme,
+) -> PortalTheme {
+    if isolated && should_query_portal_theme(config_flags, wayland_active, preset) { query() }
+    else { preset.unwrap_or(PortalTheme::Unavailable) }
 }
 
 fn build_direct_args(
@@ -830,8 +819,13 @@ mod tests {
         assert!(!should_query_portal_theme(&["--ozone-platform=x11".into()], true, None));
         assert!(!should_query_portal_theme(&["--force-dark-mode".into()], true, None));
         assert!(!should_query_portal_theme(&["--blink-settings=forceDarkModeEnabled=true".into()], true, None));
+        let mut calls = 0;
+        assert_eq!(resolve_portal_theme(true, &[], true, None, || { calls += 1; PortalTheme::Dark }), PortalTheme::Dark);
+        assert_eq!(calls, 1);
+        assert_eq!(resolve_portal_theme(true, &[], true, Some(PortalTheme::Light), || { calls += 1; PortalTheme::Dark }), PortalTheme::Light);
+        assert_eq!(resolve_portal_theme(false, &[], true, None, || { calls += 1; PortalTheme::Dark }), PortalTheme::Unavailable);
+        assert_eq!(calls, 1);
     }
-
     #[test]
     fn test_has_hardware_vulkan_icd_empty_driver_files_falls_through() {
         let dir = std::env::temp_dir().join(format!("gl_vk_ut_{}", std::process::id()));
@@ -840,11 +834,9 @@ mod tests {
         let hw_icd = dir.join("radv.json");
         fs::write(&hw_icd, r#"{"ICD":{"library_path":"/usr/lib/libvulkan_radeon.so"}}"#).unwrap();
         let hw_str = hw_icd.to_str().unwrap();
-
         assert!(has_hardware_vulkan_icd_from(Some(""), Some(hw_str), &[]));
         assert!(has_hardware_vulkan_icd_from(Some("::"), None, &[dir.as_path()]));
         assert!(!has_hardware_vulkan_icd_from(Some("/nonexistent.json"), Some(hw_str), &[dir.as_path()]));
-
         let _ = fs::remove_dir_all(&dir);
     }
 }
