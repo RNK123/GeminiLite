@@ -39,7 +39,9 @@
   const findAnchor = (e) => {
     const t = e.target;
     if (t && t.nodeType === 1) {
-      if (t.tagName === "A" && typeof t.getAttribute === "function") return t;
+      const tag = t.tagName;
+      if (tag === "A" && typeof t.getAttribute === "function") return t;
+      if (tag === "TEXTAREA" || tag === "INPUT" || t.isContentEditable) return null;
       const useComposed =
         !!t.shadowRoot ||
         t.parentElement === undefined ||

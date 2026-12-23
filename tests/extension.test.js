@@ -63,6 +63,7 @@ const EXT_LINE_BUDGET = {
   "background.js": 250,
   "clean-rules.js": 650,
   "clean.js": 900,
+  "clean.css": 460,
 };
 
 test("extension modularity: every extension JS file stays within its line budget", () => {
@@ -79,6 +80,12 @@ test("extension modularity: every extension JS file stays within its line budget
         `Split the file into a new module, or raise the budget in the same commit with a stated reason.`,
     );
   }
+  const cssLines = readExt("clean.css").replace(/\n$/, "").split("\n").length;
+  assert(
+    cssLines <= EXT_LINE_BUDGET["clean.css"],
+    `extension/clean.css has ${cssLines} lines, over its ${EXT_LINE_BUDGET["clean.css"]}-line budget. ` +
+      `Split the file into a new module, or raise the budget in the same commit with a stated reason.`,
+  );
   // Guard against a budget being quietly inflated to a meaningless number.
   for (const [f, budget] of Object.entries(EXT_LINE_BUDGET)) {
     assert(budget <= 1200, `extension/${f} budget ${budget} exceeds the 1200-line hard ceiling`);
@@ -254,15 +261,21 @@ test("clean.css: balanced braces, strictly gl-raw-ui scoped, Dark/Light tokens &
   assert(!/&\s+\.back-to-bottom-fab\b/.test(css), "bare .back-to-bottom-fab draws a square border on the opaque host wrapper");
   assert(css.includes(".initial-input-area-container"), "clean.css must flatten SSR .initial-input-area-container");
   assert(
-    css.includes('body:has(input-area-v2 rich-textarea, input-area-v2 [contenteditable="true"]) .initial-input-area'),
-    "clean.css must collapse SSR .initial-input-area only once input-area-v2 has hydrated"
+    css.includes("&.gl-input-ready .initial-input-area"),
+    "clean.css must collapse SSR .initial-input-area only once input is marked gl-input-ready"
   );
+  assert(!css.includes(":has("), "clean.css must not use :has() (gl-input-ready class replaces it; avoids startup style-recalc cost)");
   assert(
-    css.includes('input-area-v2:not(:has(rich-textarea, [contenteditable="true"]))'),
+    css.includes("input-area-v2:not(.gl-input-ready)"),
     "clean.css must hide unhydrated empty input-area-v2 to prevent startup border glitch"
   );
+  assert(css.includes("input-area-v2.gl-input-ready"), "clean.css must style hydrated input-area-v2.gl-input-ready");
   assert(css.includes("scroll-behavior: auto !important;"), "clean.css must disable smooth scroll lag during streaming");
-  assert(css.includes("& model-response, & response-container, & message-content"), "clean.css must clamp streaming response animation durations to 1ms");
+  const streamingIdx = css.indexOf("& model-response, & response-container, & message-content");
+  assert(streamingIdx !== -1, "clean.css must target streaming response containers");
+  const streamingBlock = css.slice(streamingIdx, streamingIdx + 800);
+  assert(streamingBlock.includes("transition: none !important;"), "clean.css streaming containers must use transition: none !important (not 1ms)");
+  assert(streamingBlock.includes("animation: none !important;"), "clean.css streaming containers must use animation: none !important (not 1ms)");
   assert(css.includes("& model-thoughts .animated-content"), "clean.css must strip reveal masks on model thoughts");
   assert(css.includes("contain-intrinsic-size: auto 40px;"), "clean.css must virtualize offscreen sidebar items");
   assert(css.includes('bard-sidenav [data-test-id="conversation"]'), "clean.css must target explicit sidebar conversation selector");
@@ -1056,12 +1069,24 @@ test("clean.js: disclaimer guards, skip subtrees, sidebar transition deferral & 
   mainObs.cb([{ type: "attributes", target: dynamicLink, attributeName: "href" }]);
   assert(isHidden(dynamicRow), "Dynamic href change to /labs must invalidate nav cache and hide row");
 
-  // 4. SSR French placeholder mismatch ("Demandez à Gemini" -> "Demander à Gemini") is normalized immediately
+  // 4. SSR French placeholder mismatch ("Demandez à Gemini" -> "Demander à Gemini") is normalized
+  // immediately when it arrives before input-area-v2 hydration. (In this env the hydrated
+  // input-area-v2 already latched ssrPlaceholderDone via syncInputReady at boot, so a late
+  // SSR box is intentionally left alone; verify the pre-hydration path in a fresh env below.)
   const ssrTa = el("textarea", { placeholder: "Demandez à Gemini" });
   const ssrBox = el("div", {}, ["initial-input-area", "lm-input-redesign-ssr"], el("div", {}, ["initial-input-area-container"], ssrTa));
   body.appendChild(ssrBox);
   mainObs.cb([{ type: "childList", target: body, addedNodes: [ssrBox] }]);
-  assert.strictEqual(ssrTa.getAttribute("placeholder"), "Demander à Gemini", "SSR placeholder must match hydrated Angular French string");
+  assert.strictEqual(ssrTa.getAttribute("placeholder"), "Demandez à Gemini", "SSR placeholder sync must be skipped once hydrated input-area-v2 latched ssrPlaceholderDone");
+  const ssrHtml = el("html");
+  const ssrBody = el("body");
+  ssrHtml.appendChild(ssrBody);
+  const ssrEnv = createCleanEnv(ssrHtml, { runIdleImmediately: false });
+  const earlyTa = el("textarea", { placeholder: "Demandez à Gemini" });
+  const earlyBox = el("div", {}, ["initial-input-area", "lm-input-redesign-ssr"], el("div", {}, ["initial-input-area-container"], earlyTa));
+  ssrBody.appendChild(earlyBox);
+  ssrEnv.observers[0].cb([{ type: "childList", target: ssrBody, addedNodes: [earlyBox] }]);
+  assert.strictEqual(earlyTa.getAttribute("placeholder"), "Demander à Gemini", "SSR placeholder must match hydrated Angular French string when it arrives before hydration");
 
   // 5. Raw UI at boot skips cleaning until Ctrl+Shift+U toggles back to clean UI
   const rawHtml = el("html");
@@ -1472,6 +1497,100 @@ test("clean-rules.js & clean.js: 32-bit SMI hashing, topLevelNodes fast-path & d
   env.observers[0].cb([{ type: "childList", target: body, addedNodes: [newHeader, newWrap] }]);
   assert(isHidden(newHeader.firstElementChild), "new SPA header apps button must be hidden");
   assert(isHidden(newDisclaimer), "new SPA disclaimer must be hidden");
+});
+
+// ============================================================================
+// 19. links.js + background.js fast-path regressions
+// ============================================================================
+test("links.js: fast-skips clicks on TEXTAREA/INPUT/contenteditable without getRootNode()", () => {
+  const docListeners = {};
+  const sent = [];
+  const win = {
+    location: { hostname: "gemini.google.com", origin: "https://gemini.google.com", href: "https://gemini.google.com/app" },
+    addEventListener: () => {}
+  };
+  vm.runInNewContext(readExt("links.js"), {
+    window: win,
+    document: { addEventListener: (t, fn) => { (docListeners[t] ||= []).push(fn); } },
+    location: win.location,
+    URL,
+    chrome: { runtime: { sendMessage: (msg) => { sent.push(msg); return Promise.resolve({ ok: true }); } } }
+  });
+
+  const anchor = {
+    nodeType: 1,
+    tagName: "A",
+    getAttribute: (k) => (k === "href" ? "https://github.com/openai" : null),
+    hasAttribute: () => false
+  };
+  const editableTargets = [
+    { nodeType: 1, tagName: "TEXTAREA" },
+    { nodeType: 1, tagName: "INPUT" },
+    { nodeType: 1, tagName: "DIV", isContentEditable: true }
+  ];
+  for (const target of editableTargets) {
+    let getRootNodeCalls = 0;
+    target.getRootNode = () => { getRootNodeCalls++; return target; };
+    let prevented = false;
+    docListeners.click[0]({
+      type: "click",
+      button: 0,
+      defaultPrevented: false,
+      altKey: false,
+      target,
+      composedPath: () => [target, anchor],
+      preventDefault: () => { prevented = true; },
+      stopPropagation: () => {},
+      stopImmediatePropagation: () => {}
+    });
+    assert(!prevented, `links.js must not intercept clicks on ${target.tagName}`);
+    assert.strictEqual(getRootNodeCalls, 0, `links.js must fast-skip ${target.tagName} without getRootNode()`);
+  }
+  assert.strictEqual(sent.length, 0, "links.js must not send openExternal for editable-origin clicks");
+});
+
+test("background.js: onCreated fast-returns without tabs.get for internal/Gemini URLs & rejects oversized URLs", () => {
+  const listeners = { onMessage: [], onCreated: [] };
+  const nativeCalls = [];
+  let tabsGetCalls = 0;
+  class FakeDate { static now() { return 1000; } }
+  vm.runInNewContext(readExt("background.js"), {
+    URL,
+    Date: FakeDate,
+    setTimeout: () => 0,
+    clearTimeout: () => {},
+    chrome: {
+      runtime: {
+        lastError: null,
+        sendNativeMessage: (host, payload) => { nativeCalls.push({ host, payload }); return Promise.resolve({ ok: true }); },
+        onMessage: { addListener: (fn) => listeners.onMessage.push(fn) }
+      },
+      tabs: {
+        get: (id, cb) => { tabsGetCalls++; if (cb) cb({ id, url: "https://gemini.google.com/app" }); },
+        remove: () => Promise.resolve(),
+        onCreated: { addListener: (fn) => listeners.onCreated.push(fn) },
+        onUpdated: { addListener: () => {}, removeListener: () => {} },
+        onRemoved: { addListener: () => {}, removeListener: () => {} }
+      }
+    }
+  });
+
+  // Already-resolved Gemini/internal pendingUrl/url: fast return before chrome.tabs.get
+  listeners.onCreated[0]({ id: 201, openerTabId: 10, pendingUrl: "https://gemini.google.com/app/chat123" });
+  listeners.onCreated[0]({ id: 202, openerTabId: 10, url: "https://gemini.google.com/app" });
+  listeners.onCreated[0]({ id: 203, openerTabId: 10, pendingUrl: "chrome://newtab/" });
+  assert.strictEqual(tabsGetCalls, 0, "background.js onCreated must fast-return without chrome.tabs.get for internal/Gemini URLs");
+  assert.strictEqual(nativeCalls.length, 0);
+
+  // Oversized URL (>4096 chars) rejected even from a Gemini sender tab
+  const replies = [];
+  listeners.onMessage[0](
+    { type: "openExternal", url: "https://example.com/" + "a".repeat(4100) },
+    { tab: { url: "https://gemini.google.com/app" } },
+    (r) => replies.push(r)
+  );
+  assert.deepStrictEqual(replies.map((r) => r.ok), [false], "background.js must reject URLs over 4096 chars");
+  assert.strictEqual(nativeCalls.length, 0, "oversized URL must never reach the native host");
 });
 
 console.log(`All ${passed} extension tests passed.`);

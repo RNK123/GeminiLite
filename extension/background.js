@@ -21,8 +21,10 @@ const quiet = (res) => {
   if (res && typeof res.catch === "function") res.catch(() => {});
 };
 
+const MAX_URL_LEN = 4096;
+
 function isExternalHttpUrl(raw) {
-  if (typeof raw !== "string" || !raw || isGeminiPageUrl(raw)) return false;
+  if (typeof raw !== "string" || !raw || raw.length > MAX_URL_LEN || isGeminiPageUrl(raw)) return false;
   if (!raw.startsWith("https://") && !raw.startsWith("http://")) return false;
   try {
     const u = new URL(raw);
@@ -123,6 +125,8 @@ function onChildTabRemoved(tabId) {
 
 chrome.tabs.onCreated.addListener((tab) => {
   if (!tab || tab.id == null || tab.openerTabId == null) return;
+  const candidate = tab.pendingUrl || tab.url || "";
+  if (candidate && candidate !== "about:blank" && !isExternalHttpUrl(candidate)) return;
   const nowMs = Date.now();
   if (geminiChildTabs.size > 0) {
     pruneMapByAge(geminiChildTabs, CHILD_TAB_TTL_MS, nowMs);

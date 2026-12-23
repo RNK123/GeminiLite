@@ -141,21 +141,23 @@ html:not(.gl-raw-ui) {
     [data-test-id="help-and-support-button"],
     [data-test-id="gemini-enterprise-button"],
     [data-test-id="gemini-developer-button"],
-    [data-test-id="referral-label"],
-    a[href*="/mystuff"],
-    a[href*="/library"],
-    a[href*="/gems"],
-    a[href*="/personalize"],
-    a[href*="/students"],
-    a[href*="/labs"],
-    a[href*="/images"],
-    a[href*="/videos"],
-    a[href*="/code"],
-    a[href*="/customize"],
-    a[href*="/business"],
-    a[href*="/learning"],
-    a[href*="myactivity.google.com"],
-    a[href*="labs.google"]
+    [data-test-id="referral-label"]
+  ),
+  & :is(bard-sidenav, side-navigation-v2) a:is(
+    [href*="/mystuff"],
+    [href*="/library"],
+    [href*="/gems"],
+    [href*="/personalize"],
+    [href*="/students"],
+    [href*="/labs"],
+    [href*="/images"],
+    [href*="/videos"],
+    [href*="/code"],
+    [href*="/customize"],
+    [href*="/business"],
+    [href*="/learning"],
+    [href*="myactivity.google.com"],
+    [href*="labs.google"]
   ),
   & :is(bard-sidenav, side-navigation-v2, header, top-bar-actions) :is(
     [data-test-id*="upsell"],
@@ -183,7 +185,7 @@ html:not(.gl-raw-ui) {
   & .initial-input-area::after,
   & .initial-input-area-container::before,
   & .initial-input-area-container::after,
-  & body:has(input-area-v2 rich-textarea, input-area-v2 [contenteditable="true"]) .initial-input-area,
+  &.gl-input-ready .initial-input-area,
   & .tarot-spread-container::before {
     display: none !important;
     animation: none !important;
@@ -191,7 +193,7 @@ html:not(.gl-raw-ui) {
   }
 
   & .initial-input-area,
-  & input-area-v2:not(:has(rich-textarea, [contenteditable="true"])) {
+  & input-area-v2:not(.gl-input-ready) {
     visibility: hidden !important;
     opacity: 0 !important;
     pointer-events: none !important;
@@ -245,7 +247,7 @@ html:not(.gl-raw-ui) {
   & .world-card-content-backdrop, & .world-card-step-inside, & .world-card-expand,
   & .nudge-scrim, & .image-badge, & .genui-sandbox-loading-mask,
   & .gem-tooltip.lightbox-glass-tooltip .mat-mdc-tooltip-surface,
-  & .blur-bg, & .overlay-container,
+  & .blur-bg, & .overlay-container, & .initial-input-area-container,
   & .image-expansion-dialog-backdrop, & .shopping-sheet-modal-backdrop, & .video-trimmer-dialog-backdrop {
     --glass-menu-backdrop-filter: none !important;
     backdrop-filter: none !important;
@@ -294,7 +296,7 @@ html:not(.gl-raw-ui) {
   & .glass-menu.cdk-overlay-pane > gem-menu,
   & .mat-mdc-dialog-surface,
   & button.back-to-bottom-fab,
-  & input-area-v2:has(rich-textarea, [contenteditable="true"]) {
+  & input-area-v2.gl-input-ready {
     box-shadow: none !important;
     border: 1px solid var(--gem-sys-color--outline-variant, rgba(128, 128, 128, 0.22)) !important;
   }
@@ -303,32 +305,33 @@ html:not(.gl-raw-ui) {
     box-shadow: none !important;
     background-image: none !important;
     filter: none !important;
-    backdrop-filter: none !important;
-    -webkit-backdrop-filter: none !important;
   }
 
-  /* 4. 180 Hz reactivity: 1ms Angular-safe durations on interactive containers, none on decorative ripples */
+  /* 4. 180 Hz reactivity: 1ms Angular-safe durations on interactive widgets, none on streaming/decorative */
   & .mat-mdc-button-persistent-ripple::before, & .mdc-button__ripple::before,
-  & .mdc-icon-button__ripple::before, & .mat-mdc-focus-indicator {
+  & .mdc-icon-button__ripple::before, & .mat-mdc-focus-indicator,
+  & model-response-content, & model-response, & response-container, & message-content,
+  & structured-content-container, & markdown, & model-thoughts, & thinking-card,
+  & response-element, & code-block, & table-block, & .markdown, & .markdown-main-panel,
+  & .response-container-content, & .response-content, & .model-response-text,
+  & .thoughts-content, & .thoughts-wrapper, & .thoughts-header, & .thinking-container,
+  & .response-streaming, & .streaming, & .streaming-text, & .show-text-animation,
+  & .animated-content, & .word-fade-in, & .fade-in, & .text-reveal,
+  & .modular-zero-state-container, & .assistant-messages-primary-container,
+  & .response-footer, & .thought-content-cap,
+  & .user-query-container .query-text.query-text-animated {
     transition: none !important;
     animation: none !important;
   }
 
   & .chat-container, & .send-button-container, & .initial-input-area-container, & input-area-v2,
-  & .input-area-container, & .text-input-field, & .lm-input-redesign, & model-response-content,
-  & model-response, & response-container, & message-content, & structured-content-container,
-  & markdown, & model-thoughts, & thinking-card, & response-element, & code-block, & table-block,
-  & .markdown, & .markdown-main-panel, & .response-container-content, & .response-content,
-  & .model-response-text, & .thoughts-content, & .thoughts-wrapper, & .thoughts-header,
-  & .thinking-container, & .response-streaming, & .streaming, & .streaming-text,
-  & .show-text-animation, & .animated-content, & .word-fade-in, & .fade-in, & .text-reveal,
-  & .modular-zero-state-container, & .assistant-messages-primary-container, & .response-footer,
+  & .input-area-container, & .text-input-field, & .lm-input-redesign,
   & .lm-input-redesign.animate-height-collapse, & .text-input-field_textarea-inner,
   & .text-input-field_textarea-wrapper.fullscreen, & .text-input-field_textarea-wrapper.pre-fullscreen,
   & .processing-state_container, & .processing-state_row, & .processing-state-container-content-wrapper,
-  & .thought-content-cap, & .expandable-section-content,
+  & .expandable-section-content,
   & .cdk-overlay-backdrop,
-  & .user-query-container .query-text.query-text-animated,
+  & .mat-mdc-menu-panel,
   & .mat-expansion-panel-content-wrapper,
   & .mat-expansion-panel-header,
   & .mat-mdc-tab-body-wrapper {
@@ -342,11 +345,6 @@ html:not(.gl-raw-ui) {
     display: none !important;
     animation: none !important;
     transition: none !important;
-  }
-
-  & .mat-mdc-menu-panel {
-    animation-duration: 1ms !important;
-    animation-delay: 0ms !important;
   }
 
   & bard-sidenav:not(.disable-onload-animations),
@@ -365,7 +363,7 @@ html:not(.gl-raw-ui) {
   & response-container .animated-content,
   & .gpi-static-text-loader-container .animated-content,
   & .banner-container,
-  & .left-column:has(> [lottie-animation]) + .mid-column {
+  & .left-column > [lottie-animation] {
     animation: none !important;
     -webkit-mask-image: none !important;
     mask-image: none !important;
