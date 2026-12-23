@@ -249,7 +249,7 @@ ext = obj.setdefault("extensions", {})
 if not isinstance(ext, dict): sys.exit(0)
 settings = ext.setdefault("settings", {})
 if not isinstance(settings, dict): sys.exit(0)
-for eid in ("blockjmkbacgjkknlgpkjjiijinjdanf", "jfnekidfgkhnfagaabpddmioknbjglgp"):
+for eid in ${JSON.stringify(DISABLED_EXT_IDS)}:
     cur = settings.get(eid) if isinstance(settings.get(eid), dict) else {}
     cur.update({"state": 0, "disable_reasons": [1], "preferences": {}})
     settings[eid] = cur
@@ -370,7 +370,8 @@ export function readVersions(rootDir) {
   let extVersion = "3.9.0";
   try {
     const cargo = fs.readFileSync(path.join(rootDir, "Cargo.toml"), "utf8");
-    const m = /^version\s*=\s*"([^"]+)"/m.exec(cargo);
+    const pkgMatch = /\[package\]([\s\S]*?)(?:\n\[|$)/.exec(cargo);
+    const m = pkgMatch ? /^version\s*=\s*"([^"]+)"/m.exec(pkgMatch[1]) : null;
     if (m) version = m[1];
   } catch {}
   try {
@@ -457,7 +458,13 @@ ${wrappedB64}`;
 
   function getDebug1211Cmd() {
     const scriptPath = path.join(rootDir, "scripts", "debug-1211.mjs");
-    const st = fs.statSync(scriptPath);
+    let st;
+    try {
+      st = fs.statSync(scriptPath);
+    } catch (e) {
+      if (e && e.code === "ENOENT") return "echo 'debug-1211.mjs introuvable' >&2; exit 1";
+      throw e;
+    }
     const mtimeMs = Math.trunc(st.mtimeMs);
     if (mtimeMs === debugCache.mtimeMs && debugCache.cmd) {
       return debugCache.cmd;
@@ -470,7 +477,13 @@ ${wrappedB64}`;
 
   function getProfileRamCmd() {
     const scriptPath = path.join(rootDir, "scripts", "profile-ram-startup.mjs");
-    const st = fs.statSync(scriptPath);
+    let st;
+    try {
+      st = fs.statSync(scriptPath);
+    } catch (e) {
+      if (e && e.code === "ENOENT") return "echo 'profile-ram-startup.mjs introuvable' >&2; exit 1";
+      throw e;
+    }
     const mtimeMs = Math.trunc(st.mtimeMs);
     if (mtimeMs === profileCache.mtimeMs && profileCache.cmd) {
       return profileCache.cmd;

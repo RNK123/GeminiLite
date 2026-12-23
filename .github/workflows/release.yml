@@ -119,6 +119,7 @@ jobs:
               *) echo "::error::Unknown bump mode: ${BUMP}"; exit 1 ;;
             esac
 
+            # Note: extension/manifest.json is versioned independently (monotonically increasing for Chrome/Helium).
             sed -i "0,/^version = \"[^\"]*\"/s//version = \"${VERSION}\"/" Cargo.toml
             sed -i "0,/\"version\": \"[^\"]*\"/s//\"version\": \"${VERSION}\"/" package.json
 
@@ -140,6 +141,10 @@ jobs:
         uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy
+
+      - name: Cache Rust build
+        if: steps.meta.outputs.skip != 'true'
+        uses: Swatinem/rust-cache@v2
 
       - name: Setup Node.js
         if: steps.meta.outputs.skip != 'true'

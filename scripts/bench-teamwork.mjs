@@ -486,7 +486,17 @@ async function main() {
     '\n' +
     fs.readFileSync(path.join(EXT_DIR, 'clean.js'), 'utf8');
   const cleanCss = fs.readFileSync(path.join(EXT_DIR, 'clean.css'), 'utf8');
-  const extBytes = ['perf.js', 'clean-rules.js', 'clean.js', 'clean.css', 'background.js', 'links.js'].reduce(
+  const manifest = JSON.parse(fs.readFileSync(path.join(EXT_DIR, 'manifest.json'), 'utf8'));
+  const extFileSet = new Set(['manifest.json']);
+  if (manifest.background?.service_worker) extFileSet.add(manifest.background.service_worker);
+  for (const res of manifest.declarative_net_request?.rule_resources ?? []) {
+    if (res.path) extFileSet.add(res.path);
+  }
+  for (const cs of manifest.content_scripts ?? []) {
+    for (const f of cs.css ?? []) extFileSet.add(f);
+    for (const f of cs.js ?? []) extFileSet.add(f);
+  }
+  const extBytes = [...extFileSet].reduce(
     (acc, f) => acc + fs.statSync(path.join(EXT_DIR, f)).size,
     0
   );

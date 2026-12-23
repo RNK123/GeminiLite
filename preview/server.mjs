@@ -8,7 +8,7 @@ import { createBundleCache } from "./lib.mjs";
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT_DIR = path.resolve(__dirname, "..");
 const PORT = Number(process.env.PORT || 3000);
-const HOST = "0.0.0.0";
+const HOST = process.env.HOST || "127.0.0.1";
 
 const APP_TITLE = "GeminiLite";
 const APP_DESCRIPTION =
@@ -16,11 +16,16 @@ const APP_DESCRIPTION =
 
 const cache = createBundleCache(ROOT_DIR);
 let cachedIcon = null;
+let iconChecked = false;
 
 function getIconBytes() {
-  if (cachedIcon) return cachedIcon;
+  if (iconChecked) return cachedIcon;
+  iconChecked = true;
   const iconPath = path.join(ROOT_DIR, "assets", "gemini-lite.svg");
-  if (!fs.existsSync(iconPath)) return null;
+  if (!fs.existsSync(iconPath)) {
+    cachedIcon = null;
+    return null;
+  }
   cachedIcon = fs.readFileSync(iconPath);
   return cachedIcon;
 }
@@ -628,27 +633,38 @@ const server = http.createServer((req, res) => {
   }
 
   if (url.pathname === "/api/test" && req.method === "POST") {
-    execFile(
-      process.execPath,
-      [path.join(ROOT_DIR, "tests", "extension.test.js")],
-      { cwd: ROOT_DIR, timeout: 15000 },
-      (err1, out1, errOut1) => {
+    const runNode = (args) =>
+      new Promise((resolve) => {
         execFile(
           process.execPath,
-          ["--test", path.join(ROOT_DIR, "tests", "anti1211-and-hub.test.mjs")],
+          args,
           { cwd: ROOT_DIR, timeout: 15000 },
-          (err2, out2, errOut2) => {
-            res.writeHead(200, { "Content-Type": "application/json; charset=utf-8" });
-            res.end(
-              JSON.stringify({
-                ok: !err1 && !err2,
-                output: [out1, errOut1, out2, errOut2].filter(Boolean).join("\n").trim(),
-              }),
-            );
+          (err, stdout, stderr) => {
+            resolve({ ok: !err, stdout, stderr, err });
           },
         );
-      },
-    );
+      });
+
+    (async () => {
+      let payload = { ok: false, output: "Test execution failed" };
+      let status = 500;
+      try {
+        const r1 = await runNode([path.join(ROOT_DIR, "tests", "extension.test.js")]);
+        const r2 = await runNode(["--test", path.join(ROOT_DIR, "tests", "anti1211-and-hub.test.mjs")]);
+        payload = {
+          ok: r1.ok && r2.ok,
+          output: [r1.stdout, r1.stderr, r2.stdout, r2.stderr].filter(Boolean).join("\n").trim(),
+        };
+        status = 200;
+      } catch (e) {
+        payload = { ok: false, output: String(e?.message || e) };
+      } finally {
+        if (!res.writableEnded) {
+          res.writeHead(status, { "Content-Type": "application/json; charset=utf-8" });
+          res.end(JSON.stringify(payload));
+        }
+      }
+    })();
     return;
   }
 
