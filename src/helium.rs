@@ -106,7 +106,9 @@ pub fn launch(
 ) {
     let host_bin = crate::native_host::resolve_host_binary();
     if mode.isolated {
-        let _ = fs::create_dir_all(profile_dir);
+        if !profile_dir.is_dir() {
+            let _ = fs::create_dir_all(profile_dir);
+        }
         prefs::prepare_isolated_profile(profile_dir);
         let _ = crate::native_host::ensure_manifest(profile_dir, &host_bin);
     } else {
@@ -117,16 +119,17 @@ pub fn launch(
     }
     let wayland_active = is_wayland_session();
     let has_vulkan_icd = mode.gpu_backend == GpuBackend::Vulkan && has_hardware_vulkan_icd();
-    let effective_portal_theme = if mode.isolated && wayland_active {
-        portal_theme.unwrap_or_else(dbus::query_portal_theme_oneshot)
-    } else {
-        PortalTheme::Unavailable
-    };
-
     let default_arenas = default_malloc_arena_max(env::var_os("MALLOC_ARENA_MAX").as_deref());
     let mut last_err = None;
     if Path::new(HELIUM_BIN).is_file() {
         let config_flags = load_system_and_user_flags();
+        let effective_portal_theme = if mode.isolated
+            && should_query_portal_theme(&config_flags, wayland_active, portal_theme)
+        {
+            dbus::query_portal_theme_oneshot()
+        } else {
+            portal_theme.unwrap_or(PortalTheme::Unavailable)
+        };
         let args = build_direct_args(
             mode, config_flags, ext_dir, profile_dir, wayland_active, effective_portal_theme, has_vulkan_icd,
         );
@@ -150,7 +153,7 @@ pub fn launch(
     // Fallback (only reached if direct exec failed or binary is missing).
     let fallback_args = if mode.isolated {
         build_direct_args(
-            mode, Vec::new(), ext_dir, profile_dir, wayland_active, effective_portal_theme, has_vulkan_icd,
+            mode, Vec::new(), ext_dir, profile_dir, wayland_active, portal_theme.unwrap_or(PortalTheme::Unavailable), has_vulkan_icd,
         )
     } else if mode.app_mode {
         vec![format!("--app={GEMINI_URL}")]
@@ -202,15 +205,18 @@ fn is_hw_vulkan_json(p: &Path) -> bool {
         })
 }
 
-fn has_hardware_vulkan_icd() -> bool {
-    for var in ["VK_DRIVER_FILES", "VK_ICD_FILENAMES"] {
-        if let Ok(val) = env::var(var)
-            && !val.is_empty()
-        {
-            return val.split(':').map(Path::new).any(|p| p.is_file() && is_hw_vulkan_json(p));
+fn has_hardware_vulkan_icd_from(
+    vk_driver_files: Option<&str>,
+    vk_icd_filenames: Option<&str>,
+    dirs: &[&Path],
+) -> bool {
+    for val in [vk_driver_files, vk_icd_filenames].into_iter().flatten() {
+        let mut entries = val.split(':').filter(|s| !s.is_empty()).peekable();
+        if entries.peek().is_some() {
+            return entries.map(Path::new).any(|p| p.is_file() && is_hw_vulkan_json(p));
         }
     }
-    for dir in ["/usr/share/vulkan/icd.d", "/etc/vulkan/icd.d"] {
+    for dir in dirs {
         if let Ok(entries) = fs::read_dir(dir) {
             for entry in entries.flatten() {
                 let p = entry.path();
@@ -221,6 +227,13 @@ fn has_hardware_vulkan_icd() -> bool {
         }
     }
     false
+}
+
+fn has_hardware_vulkan_icd() -> bool {
+    let vk_driver_files = env::var("VK_DRIVER_FILES").ok();
+    let vk_icd_filenames = env::var("VK_ICD_FILENAMES").ok();
+    let dirs = [Path::new("/usr/share/vulkan/icd.d"), Path::new("/etc/vulkan/icd.d")];
+    has_hardware_vulkan_icd_from(vk_driver_files.as_deref(), vk_icd_filenames.as_deref(), &dirs)
 }
 
 fn build_ld_library_path(existing: Option<&str>) -> String {
@@ -420,6 +433,36 @@ fn single_value_prefix(flag: &str) -> Option<&'static str> {
     PREFIXES.iter().copied().find(|p| flag.starts_with(p))
 }
 
+fn flags_use_wayland(flags: &[String], wayland_active: bool) -> bool {
+    if let Some(last) = flags.iter().rev().find(|f| f.starts_with("--ozone-platform=")) {
+        return last == "--ozone-platform=wayland";
+    }
+    if let Some(last) = flags.iter().rev().find(|f| f.starts_with("--ozone-platform-hint="))
+        && last != "--ozone-platform-hint=auto"
+    {
+        return wayland_active && last == "--ozone-platform-hint=wayland";
+    }
+    wayland_active
+}
+
+fn flags_have_dark_override(flags: &[String]) -> bool {
+    flags.iter().any(|f| {
+        f == "--force-dark-mode"
+            || f == "--force-dark-mode=1"
+            || (f.starts_with("--blink-settings=") && f.contains("forceDarkModeEnabled"))
+    })
+}
+
+fn should_query_portal_theme(
+    config_flags: &[String],
+    wayland_active: bool,
+    preset: Option<PortalTheme>,
+) -> bool {
+    preset.is_none()
+        && flags_use_wayland(config_flags, wayland_active)
+        && !flags_have_dark_override(config_flags)
+}
+
 fn build_direct_args(
     mode: LaunchMode,
     config_flags: Vec<String>,
@@ -537,7 +580,6 @@ fn build_direct_args(
             }
         }
         if use_wayland
-            && portal_theme != PortalTheme::Unavailable
             && !merger.has_prefix("--ui-toolkit=")
             && !merger.has_prefix("--gtk-version=")
         {
@@ -679,7 +721,7 @@ mod tests {
         assert!(has(&light, "--ui-toolkit=fallback") && has(&light, "--enable-wayland-ime") && !has(&light, "--force-dark-mode") && has(&light, "--use-angle=gl-egl"));
 
         let unavail = build_direct_args(ISO_APP, vec![], ext, prof, true, PortalTheme::Unavailable, false);
-        assert!(!has(&unavail, "--ui-toolkit=fallback") && !has(&unavail, "--enable-wayland-ime") && !has(&unavail, "--force-dark-mode"));
+        assert!(has(&unavail, "--ui-toolkit=fallback") && has(&unavail, "--enable-wayland-ime") && !has(&unavail, "--force-dark-mode"));
 
         let user_gtk = build_direct_args(ISO_APP, vec!["--ui-toolkit=gtk".to_string()], ext, prof, true, PortalTheme::Dark, false);
         assert!(has(&user_gtk, "--ui-toolkit=gtk") && !has(&user_gtk, "--ui-toolkit=fallback") && !has(&user_gtk, "--force-dark-mode"));
@@ -764,5 +806,45 @@ mod tests {
         assert_eq!(build_ld_library_path_with_dirs(None, false, false), "/opt/helium-browser-bin");
         assert_eq!(build_ld_library_path_with_dirs(Some("/usr/local/lib"), false, false), "/opt/helium-browser-bin:/usr/local/lib");
         assert_eq!(build_ld_library_path_with_dirs(Some("/usr/local/lib"), true, true), "/opt/helium-browser-bin:/opt/helium-browser-bin/lib:/opt/helium-browser-bin/lib.target:/usr/local/lib");
+    }
+
+    #[test]
+    fn test_wayland_toolkit_and_ime_when_portal_unavailable() {
+        let (ext, prof) = (Path::new(EXT_PATH), Path::new(PROF_PATH));
+        let args = build_direct_args(ISO_APP, vec![], ext, prof, true, PortalTheme::Unavailable, false);
+        assert!(has(&args, "--ui-toolkit=fallback"));
+        assert!(has(&args, "--enable-wayland-ime"));
+        assert!(!has(&args, "--force-dark-mode"));
+
+        let args_dark = build_direct_args(ISO_APP, vec![], ext, prof, true, PortalTheme::Dark, false);
+        assert!(has(&args_dark, "--ui-toolkit=fallback"));
+        assert!(has(&args_dark, "--enable-wayland-ime"));
+        assert!(has(&args_dark, "--force-dark-mode"));
+    }
+
+    #[test]
+    fn test_should_query_portal_theme() {
+        assert!(should_query_portal_theme(&[], true, None));
+        assert!(!should_query_portal_theme(&[], false, None));
+        assert!(!should_query_portal_theme(&[], true, Some(PortalTheme::Light)));
+        assert!(!should_query_portal_theme(&["--ozone-platform=x11".into()], true, None));
+        assert!(!should_query_portal_theme(&["--force-dark-mode".into()], true, None));
+        assert!(!should_query_portal_theme(&["--blink-settings=forceDarkModeEnabled=true".into()], true, None));
+    }
+
+    #[test]
+    fn test_has_hardware_vulkan_icd_empty_driver_files_falls_through() {
+        let dir = std::env::temp_dir().join(format!("gl_vk_ut_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let hw_icd = dir.join("radv.json");
+        fs::write(&hw_icd, r#"{"ICD":{"library_path":"/usr/lib/libvulkan_radeon.so"}}"#).unwrap();
+        let hw_str = hw_icd.to_str().unwrap();
+
+        assert!(has_hardware_vulkan_icd_from(Some(""), Some(hw_str), &[]));
+        assert!(has_hardware_vulkan_icd_from(Some("::"), None, &[dir.as_path()]));
+        assert!(!has_hardware_vulkan_icd_from(Some("/nonexistent.json"), Some(hw_str), &[dir.as_path()]));
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }

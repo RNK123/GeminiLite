@@ -80,6 +80,58 @@ fn parse_done_callback(msg: &DBusMsg) -> Option<(bool, Option<(u32, String)>)> {
     Some((found, reply_to))
 }
 
+const DONE_WAIT_TIMEOUT: Duration = Duration::from_millis(40);
+const DONE_WAIT_DEADLINE: Duration = Duration::from_millis(240);
+const DONE_WAIT_MAX_READS: usize = 6;
+
+fn load_script_id(conn: &mut DBusConn, load_body: &[u8], plugin: &str) -> Option<Result<i32, ()>> {
+    let reply = conn.call_simple(
+        KWIN_DEST,
+        SCRIPTING_PATH,
+        SCRIPTING_IFACE,
+        "loadScript",
+        "ss",
+        load_body,
+    )?;
+    if reply.is_error() {
+        return Some(Err(()));
+    }
+    if !reply.is_reply() {
+        return None;
+    }
+    let id = reply.body_i32()?;
+    if id >= 0 {
+        return Some(Ok(id));
+    }
+    // Stale plugin left behind by PID reuse after a crash: unload and retry once.
+    let mut unload_body = Vec::with_capacity(plugin.len() + 8);
+    enc_str(&mut unload_body, plugin);
+    let _ = conn.call_simple(
+        KWIN_DEST,
+        SCRIPTING_PATH,
+        SCRIPTING_IFACE,
+        "unloadScript",
+        "s",
+        &unload_body,
+    );
+    let retry = conn.call_simple(
+        KWIN_DEST,
+        SCRIPTING_PATH,
+        SCRIPTING_IFACE,
+        "loadScript",
+        "ss",
+        load_body,
+    )?;
+    if retry.is_error() {
+        return Some(Err(()));
+    }
+    if !retry.is_reply() {
+        return None;
+    }
+    let retry_id = retry.body_i32()?;
+    (retry_id >= 0).then_some(Ok(retry_id))
+}
+
 fn execute_script_dbus(conn: &mut DBusConn, plugin: &str, js: &str) -> Option<bool> {
     let guard = TempFileGuard(runtime_dir().join(format!("{plugin}.js")));
     fs::write(&guard.0, js).ok()?;
@@ -89,24 +141,10 @@ fn execute_script_dbus(conn: &mut DBusConn, plugin: &str, js: &str) -> Option<bo
     enc_str(&mut load_body, script_path_str);
     enc_str(&mut load_body, plugin);
 
-    let load_reply = conn.call_simple(
-        KWIN_DEST,
-        SCRIPTING_PATH,
-        SCRIPTING_IFACE,
-        "loadScript",
-        "ss",
-        &load_body,
-    )?;
-    if load_reply.is_error() {
-        return Some(false);
-    }
-    if !load_reply.is_reply() {
-        return None;
-    }
-    let script_id = load_reply.body_i32()?;
-    if script_id < 0 {
-        return None;
-    }
+    let script_id = match load_script_id(conn, &load_body, plugin)? {
+        Ok(id) => id,
+        Err(()) => return Some(false),
+    };
 
     let script_obj = format!("/Scripting/Script{script_id}");
     let mut found: Option<bool> = None;
@@ -133,8 +171,12 @@ fn execute_script_dbus(conn: &mut DBusConn, plugin: &str, js: &str) -> Option<bo
 
     let run_errored = matches!(run_res, Some(ref r) if r.is_error());
     if matches!(run_res, Some(ref r) if r.is_reply()) && found.is_none() {
-        conn.set_read_timeout(Duration::from_millis(80));
-        for _ in 0..8 {
+        let deadline = std::time::Instant::now() + DONE_WAIT_DEADLINE;
+        for _ in 0..DONE_WAIT_MAX_READS {
+            let Some(remaining) = deadline.checked_duration_since(std::time::Instant::now()) else {
+                break;
+            };
+            conn.set_read_timeout(remaining.min(DONE_WAIT_TIMEOUT));
             let Some(msg) = conn.recv_msg() else {
                 break;
             };

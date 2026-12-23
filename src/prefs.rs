@@ -244,7 +244,7 @@ fn patch_preferences_bytes(bytes: &[u8]) -> PatchOutcome {
         return PatchOutcome::AlreadyClean;
     }
 
-    let mut edits: Vec<Edit> = Vec::with_capacity(12);
+    let mut edits: Vec<Edit> = Vec::with_capacity(16);
     let mut root_inserts: Vec<Cow<'static, str>> = Vec::with_capacity(5);
 
     if !exts_clean {
@@ -401,6 +401,11 @@ fn is_ext_clean(bytes: &[u8], obj: ObjState, fields: &[Option<(usize, usize)>; 3
 // Single-pass RFC 8259 byte-span JSON scanner & validator (zero external crates).
 
 #[inline]
+fn skip_bom_and_ws(bytes: &[u8]) -> usize {
+    skip_ws(bytes, if bytes.starts_with(b"\xEF\xBB\xBF") { 3 } else { 0 })
+}
+
+#[inline]
 pub(crate) fn skip_ws(bytes: &[u8], mut i: usize) -> usize {
     while i < bytes.len() && matches!(bytes[i], b' ' | b'\t' | b'\n' | b'\r') {
         i += 1;
@@ -489,7 +494,7 @@ pub(crate) fn parse_value(bytes: &[u8], start: usize, depth: usize) -> Option<us
     }
     match bytes[i] {
         b'"' => parse_string(bytes, i),
-        b'{' => scan_object(bytes, i, depth, |_, vs, d| parse_value(bytes, vs, d)).map(|s| s.end),
+        b'{' => scan_object(bytes, i, depth + 1, |_, vs, d| parse_value(bytes, vs, d)).map(|s| s.end),
         b'[' => {
             let mut pos = skip_ws(bytes, i + 1);
             if pos < bytes.len() && bytes[pos] == b']' {
@@ -560,7 +565,7 @@ where
 }
 
 fn scan_root(bytes: &[u8]) -> Option<Scan> {
-    let start = skip_ws(bytes, 0);
+    let start = skip_bom_and_ws(bytes);
     if start >= bytes.len() || bytes[start] != b'{' {
         return None;
     }
@@ -579,65 +584,80 @@ fn scan_root(bytes: &[u8]) -> Option<Scan> {
     let mut safebrowsing_enhanced = None;
 
     let root = scan_object(bytes, start, 0, |key, vs, d| match key {
-        b"extensions" => scan_child_obj(bytes, vs, d, &mut extensions, |k, vs, d| {
-            if k == b"settings" {
-                scan_child_obj(bytes, vs, d, &mut settings, |k, vs, d| {
-                    if let Some(idx) = DISABLED_EXT_IDS.iter().position(|id| k == id.as_bytes()) {
-                        let ext = &mut disabled[idx];
-                        scan_child_obj(bytes, vs, d, &mut ext.obj, |k, vs, d| {
-                            let ve = parse_value(bytes, vs, d)?;
-                            match k {
-                                b"state" => ext.fields[0] = Some((vs, ve)),
-                                b"disable_reasons" => ext.fields[1] = Some((vs, ve)),
-                                b"preferences" => ext.fields[2] = Some((vs, ve)),
-                                _ => {}
-                            }
-                            Some(ve)
-                        })
-                    } else {
-                        parse_value(bytes, vs, d)
-                    }
-                })
-            } else {
-                parse_value(bytes, vs, d)
-            }
-        }),
-        b"profile" => scan_child_obj(bytes, vs, d, &mut profile, |k, vs, d| {
-            let ve = parse_value(bytes, vs, d)?;
-            if k == b"cookie_controls_mode" {
-                cookie_controls_mode = Some((vs, ve));
-            }
-            Some(ve)
-        }),
-        b"helium" => scan_child_obj(bytes, vs, d, &mut helium, |k, vs, d| {
-            if k == b"noise" {
-                scan_child_obj(bytes, vs, d, &mut helium_noise, |k, vs, d| {
-                    let ve = parse_value(bytes, vs, d)?;
-                    if k == b"enabled" {
-                        helium_noise_enabled = Some((vs, ve));
-                    }
-                    Some(ve)
-                })
-            } else {
-                parse_value(bytes, vs, d)
-            }
-        }),
-        b"net" => scan_child_obj(bytes, vs, d, &mut net, |k, vs, d| {
-            let ve = parse_value(bytes, vs, d)?;
-            if k == b"network_prediction_options" {
-                network_prediction_options = Some((vs, ve));
-            }
-            Some(ve)
-        }),
-        b"safebrowsing" => scan_child_obj(bytes, vs, d, &mut safebrowsing, |k, vs, d| {
-            let ve = parse_value(bytes, vs, d)?;
-            match k {
-                b"enabled" => safebrowsing_enabled = Some((vs, ve)),
-                b"enhanced" => safebrowsing_enhanced = Some((vs, ve)),
-                _ => {}
-            }
-            Some(ve)
-        }),
+        b"extensions" => {
+            settings = ObjState::Missing;
+            disabled = [ExtScan::default(); 2];
+            scan_child_obj(bytes, vs, d, &mut extensions, |k, vs, d| {
+                if k == b"settings" {
+                    disabled = [ExtScan::default(); 2];
+                    scan_child_obj(bytes, vs, d, &mut settings, |k, vs, d| {
+                        if let Some(idx) = DISABLED_EXT_IDS.iter().position(|id| k == id.as_bytes()) {
+                            let ext = &mut disabled[idx];
+                            *ext = ExtScan::default();
+                            scan_child_obj(bytes, vs, d, &mut ext.obj, |k, vs, d| {
+                                let ve = parse_value(bytes, vs, d)?;
+                                match k {
+                                    b"state" => ext.fields[0] = Some((vs, ve)),
+                                    b"disable_reasons" => ext.fields[1] = Some((vs, ve)),
+                                    b"preferences" => ext.fields[2] = Some((vs, ve)),
+                                    _ => {}
+                                }
+                                Some(ve)
+                            })
+                        } else {
+                            parse_value(bytes, vs, d)
+                        }
+                    })
+                } else {
+                    parse_value(bytes, vs, d)
+                }
+            })
+        }
+        b"profile" => {
+            cookie_controls_mode = None;
+            scan_child_obj(bytes, vs, d, &mut profile, |k, vs, d| {
+                let ve = parse_value(bytes, vs, d)?;
+                if k == b"cookie_controls_mode" { cookie_controls_mode = Some((vs, ve)); }
+                Some(ve)
+            })
+        }
+        b"helium" => {
+            helium_noise = ObjState::Missing;
+            helium_noise_enabled = None;
+            scan_child_obj(bytes, vs, d, &mut helium, |k, vs, d| {
+                if k == b"noise" {
+                    helium_noise_enabled = None;
+                    scan_child_obj(bytes, vs, d, &mut helium_noise, |k, vs, d| {
+                        let ve = parse_value(bytes, vs, d)?;
+                        if k == b"enabled" { helium_noise_enabled = Some((vs, ve)); }
+                        Some(ve)
+                    })
+                } else {
+                    parse_value(bytes, vs, d)
+                }
+            })
+        }
+        b"net" => {
+            network_prediction_options = None;
+            scan_child_obj(bytes, vs, d, &mut net, |k, vs, d| {
+                let ve = parse_value(bytes, vs, d)?;
+                if k == b"network_prediction_options" { network_prediction_options = Some((vs, ve)); }
+                Some(ve)
+            })
+        }
+        b"safebrowsing" => {
+            safebrowsing_enabled = None;
+            safebrowsing_enhanced = None;
+            scan_child_obj(bytes, vs, d, &mut safebrowsing, |k, vs, d| {
+                let ve = parse_value(bytes, vs, d)?;
+                match k {
+                    b"enabled" => safebrowsing_enabled = Some((vs, ve)),
+                    b"enhanced" => safebrowsing_enhanced = Some((vs, ve)),
+                    _ => {}
+                }
+                Some(ve)
+            })
+        }
         _ => parse_value(bytes, vs, d),
     })?;
     if skip_ws(bytes, root.end) != bytes.len() {
@@ -651,7 +671,7 @@ fn scan_root(bytes: &[u8]) -> Option<Scan> {
 }
 
 fn is_valid_root_object(bytes: &[u8]) -> bool {
-    let start = skip_ws(bytes, 0);
+    let start = skip_bom_and_ws(bytes);
     start < bytes.len()
         && bytes[start] == b'{'
         && parse_value(bytes, start, 0).is_some_and(|end| skip_ws(bytes, end) == bytes.len())
@@ -762,5 +782,15 @@ mod tests {
         assert!(has_active_singleton_lock(&p_lock, Some("otherhost"), &fake_proc));
 
         let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn test_duplicate_keys_reset_child_spans_bom_and_object_depth() {
+        assert!(matches!(patch_str(r#"{"safebrowsing":{"enabled":false,"enhanced":false},"safebrowsing":{}}"#), PatchOutcome::Patched(_)));
+        assert!(matches!(patch_str(r#"{"profile":{"cookie_controls_mode":0},"profile":{}}"#), PatchOutcome::Patched(_)));
+        let PatchOutcome::Patched(out) = patch_str("\u{FEFF}{}") else { panic!("expected BOM JSON patched"); };
+        assert!(is_valid_root_object(&out));
+        let deep = format!("{}1{}", r#"{"a":"#.repeat(70), "}".repeat(70));
+        assert_eq!(patch_str(&deep), PatchOutcome::Untouched);
     }
 }

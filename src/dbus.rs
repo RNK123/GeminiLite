@@ -305,44 +305,26 @@ fn current_uid_hex() -> Option<String> {
 }
 
 impl DBusConn {
-    pub fn connect() -> Option<Self> {
-        let mut stream = connect_session_socket()?;
-        let _ = stream.set_read_timeout(Some(DEFAULT_TIMEOUT));
-        let _ = stream.set_write_timeout(Some(DEFAULT_TIMEOUT));
-
-        let uid_hex = current_uid_hex()?;
-        let hello = build_method_call(
-            1,
-            0,
-            "org.freedesktop.DBus",
-            "/org/freedesktop/DBus",
-            "org.freedesktop.DBus",
-            "Hello",
-            "",
-            &[],
-        );
-
-        // Pipeline NUL byte + SASL AUTH EXTERNAL + BEGIN + Hello in a single write.
+    fn connect_on_stream(mut stream: UnixStream, uid_hex: &str, extra: &[u8], timeout: Duration) -> Option<Self> {
+        let _ = stream.set_read_timeout(Some(timeout));
+        let _ = stream.set_write_timeout(Some(timeout));
+        let hello = build_method_call(1, 0, "org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus", "Hello", "", &[]);
+        // Pipeline NUL + SASL AUTH EXTERNAL + BEGIN + Hello (+ optional pipelined call) in one write.
         let auth_hdr = format!("\0AUTH EXTERNAL {uid_hex}\r\nBEGIN\r\n");
-        let mut init_buf = Vec::with_capacity(auth_hdr.len() + hello.len());
+        let mut init_buf = Vec::with_capacity(auth_hdr.len() + hello.len() + extra.len());
         init_buf.extend_from_slice(auth_hdr.as_bytes());
         init_buf.extend_from_slice(&hello);
+        init_buf.extend_from_slice(extra);
         stream.write_all(&init_buf).ok()?;
-
         let mut reader = BufReader::with_capacity(4096, stream);
         let mut line = String::new();
         reader.read_line(&mut line).ok()?;
-        if !line.starts_with("OK ") {
-            return None;
-        }
+        if !line.starts_with("OK ") { return None; }
+        Some(Self { reader, next_serial: 2, unique_name: String::new(), fields_buf: Vec::new() })
+    }
 
-        let mut conn = Self {
-            reader,
-            next_serial: 2,
-            unique_name: String::new(),
-            fields_buf: Vec::new(),
-        };
-
+    pub fn connect() -> Option<Self> {
+        let mut conn = Self::connect_on_stream(connect_session_socket()?, &current_uid_hex()?, &[], DEFAULT_TIMEOUT)?;
         for _ in 0..8 {
             let msg = conn.recv_msg()?;
             if msg.reply_serial == Some(1) && msg.is_reply() {
@@ -545,45 +527,64 @@ impl DBusConn {
         None
     }
 
-    pub fn query_portal_theme(&mut self) -> PortalTheme {
-        let mut body = Vec::with_capacity(64);
-        enc_str(&mut body, "org.freedesktop.appearance");
-        enc_str(&mut body, "color-scheme");
-
-        let reply = self
-            .call_simple(
-                "org.freedesktop.portal.Desktop",
-                "/org/freedesktop/portal/desktop",
-                "org.freedesktop.portal.Settings",
-                "ReadOne",
-                "ss",
-                &body,
-            )
+    fn query_portal_read(&mut self, method: &str, body: &[u8]) -> Option<DBusMsg> {
+        self.call_simple("org.freedesktop.portal.Desktop", "/org/freedesktop/portal/desktop", "org.freedesktop.portal.Settings", method, "ss", body)
             .filter(|m| m.is_reply())
-            .or_else(|| {
-                self.call_simple(
-                    "org.freedesktop.portal.Desktop",
-                    "/org/freedesktop/portal/desktop",
-                    "org.freedesktop.portal.Settings",
-                    "Read",
-                    "ss",
-                    &body,
-                )
-                .filter(|m| m.is_reply())
-            });
+    }
 
-        match reply.and_then(|m| m.body_portal_color_scheme()) {
-            Some(1) => PortalTheme::Dark,
-            Some(2) => PortalTheme::Light,
-            _ => PortalTheme::Unavailable,
-        }
+    pub fn query_portal_theme(&mut self) -> PortalTheme {
+        let body = portal_color_scheme_body();
+        let reply = self.query_portal_read("ReadOne", &body).or_else(|| self.query_portal_read("Read", &body));
+        decode_portal_theme(reply)
     }
 }
 
+fn portal_color_scheme_body() -> Vec<u8> {
+    let mut body = Vec::with_capacity(64);
+    enc_str(&mut body, "org.freedesktop.appearance");
+    enc_str(&mut body, "color-scheme");
+    body
+}
+
+fn decode_portal_theme(reply: Option<DBusMsg>) -> PortalTheme {
+    match reply.and_then(|m| m.body_portal_color_scheme()) {
+        Some(1) => PortalTheme::Dark,
+        Some(2) => PortalTheme::Light,
+        _ => PortalTheme::Unavailable,
+    }
+}
+
+fn query_portal_theme_on_stream(stream: UnixStream, uid_hex: &str) -> PortalTheme {
+    let body = portal_color_scheme_body();
+    let read_one = build_method_call(2, 0, "org.freedesktop.portal.Desktop", "/org/freedesktop/portal/desktop", "org.freedesktop.portal.Settings", "ReadOne", "ss", &body);
+    let Some(mut conn) = DBusConn::connect_on_stream(stream, uid_hex, &read_one, Duration::from_millis(150)) else {
+        return PortalTheme::Unavailable;
+    };
+    conn.next_serial = 3;
+    let (mut got_hello, mut read_one_msg) = (false, None);
+    for _ in 0..16 {
+        let Some(msg) = conn.recv_msg() else { break; };
+        if msg.reply_serial == Some(1) && msg.is_reply() {
+            conn.unique_name = msg.body_str().unwrap_or_default();
+            got_hello = true;
+        } else if msg.reply_serial == Some(2) {
+            read_one_msg = Some(msg);
+            break;
+        }
+    }
+    let reply = match read_one_msg {
+        Some(m) if m.is_reply() => Some(m),
+        Some(_) if got_hello => conn.query_portal_read("Read", &body),
+        _ => None,
+    };
+    decode_portal_theme(reply)
+}
+
 pub fn query_portal_theme_oneshot() -> PortalTheme {
-    DBusConn::connect()
-        .map(|mut conn| conn.query_portal_theme())
-        .unwrap_or(PortalTheme::Unavailable)
+    let (Some(stream), Some(uid_hex)) = (connect_session_socket(), current_uid_hex()) else {
+        return PortalTheme::Unavailable;
+    };
+    query_portal_theme_on_stream(stream, &uid_hex)
 }
 
 #[cfg(test)]
@@ -642,5 +643,53 @@ mod tests {
             body: read_nested,
         };
         assert_eq!(msg2.body_portal_color_scheme(), Some(2));
+    }
+
+    fn build_test_frame(mtype: u8, serial: u32, reply_serial: u32, sig: &str, body: &[u8]) -> Vec<u8> {
+        let mut fields = vec![HDR_REPLY_SERIAL];
+        enc_sig(&mut fields, "u");
+        pad_to(&mut fields, 4);
+        fields.extend_from_slice(&reply_serial.to_ne_bytes());
+        if !sig.is_empty() {
+            pad_to(&mut fields, 8);
+            fields.push(HDR_SIGNATURE);
+            enc_sig(&mut fields, "g");
+            enc_sig(&mut fields, sig);
+        }
+        let mut f = vec![ENDIAN_BYTE, mtype, 0, 1];
+        f.extend_from_slice(&(body.len() as u32).to_ne_bytes());
+        f.extend_from_slice(&serial.to_ne_bytes());
+        f.extend_from_slice(&(fields.len() as u32).to_ne_bytes());
+        f.extend_from_slice(&fields);
+        pad_to(&mut f, 8);
+        f.extend_from_slice(body);
+        f
+    }
+
+    #[test]
+    fn test_oneshot_pipelines_hello_and_read_one_with_read_fallback() {
+        let (client, mut server) = UnixStream::pair().unwrap();
+        let handle = std::thread::spawn(move || {
+            let mut buf = [0u8; 2048];
+            let n = std::io::Read::read(&mut server, &mut buf).unwrap();
+            assert!(buf[..n].starts_with(b"\0AUTH EXTERNAL 31303030\r\nBEGIN\r\n"));
+            assert!(buf[..n].windows(5).any(|w| w == b"Hello") && buf[..n].windows(7).any(|w| w == b"ReadOne"));
+            let mut hello_body = Vec::new();
+            enc_str(&mut hello_body, ":1.99");
+            let mut out = b"OK 0123456789abcdef\r\n".to_vec();
+            out.extend_from_slice(&build_test_frame(MSG_METHOD_RETURN, 10, 1, "s", &hello_body));
+            out.extend_from_slice(&build_test_frame(MSG_ERROR, 11, 2, "", &[]));
+            server.write_all(&out).unwrap();
+            let n2 = std::io::Read::read(&mut server, &mut buf).unwrap();
+            assert!(buf[..n2].windows(4).any(|w| w == b"Read"));
+            let mut rb = Vec::new();
+            enc_sig(&mut rb, "v");
+            enc_sig(&mut rb, "u");
+            pad_to(&mut rb, 4);
+            rb.extend_from_slice(&1u32.to_ne_bytes());
+            server.write_all(&build_test_frame(MSG_METHOD_RETURN, 12, 3, "v", &rb)).unwrap();
+        });
+        assert_eq!(query_portal_theme_on_stream(client, "31303030"), PortalTheme::Dark);
+        handle.join().unwrap();
     }
 }
