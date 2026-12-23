@@ -318,13 +318,13 @@ html:not(.gl-raw-ui) {
   & .response-streaming, & .streaming, & .streaming-text, & .show-text-animation,
   & .animated-content, & .word-fade-in, & .fade-in, & .text-reveal,
   & .modular-zero-state-container, & .assistant-messages-primary-container,
-  & .response-footer, & .thought-content-cap,
+  & .response-footer, & .thought-content-cap, & input-area-v2,
   & .user-query-container .query-text.query-text-animated {
     transition: none !important;
     animation: none !important;
   }
 
-  & .chat-container, & .send-button-container, & .initial-input-area-container, & input-area-v2,
+  & .chat-container, & .send-button-container, & .initial-input-area-container,
   & .input-area-container, & .text-input-field, & .lm-input-redesign,
   & .lm-input-redesign.animate-height-collapse, & .text-input-field_textarea-inner,
   & .text-input-field_textarea-wrapper.fullscreen, & .text-input-field_textarea-wrapper.pre-fullscreen,

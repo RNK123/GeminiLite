@@ -273,7 +273,10 @@ test("clean.css: balanced braces, strictly gl-raw-ui scoped, Dark/Light tokens &
   assert(css.includes("scroll-behavior: auto !important;"), "clean.css must disable smooth scroll lag during streaming");
   const streamingIdx = css.indexOf("& model-response, & response-container, & message-content");
   assert(streamingIdx !== -1, "clean.css must target streaming response containers");
-  const streamingBlock = css.slice(streamingIdx, streamingIdx + 800);
+  const streamingEnd = css.indexOf("}", streamingIdx);
+  assert(streamingEnd !== -1, "clean.css streaming container block must be well-formed");
+  const streamingBlock = css.slice(streamingIdx, streamingEnd + 1);
+  assert(streamingBlock.includes("& input-area-v2,"), "clean.css must disable transitions on input-area-v2 so gl-input-ready reveals synchronously");
   assert(streamingBlock.includes("transition: none !important;"), "clean.css streaming containers must use transition: none !important (not 1ms)");
   assert(streamingBlock.includes("animation: none !important;"), "clean.css streaming containers must use animation: none !important (not 1ms)");
   assert(css.includes("& model-thoughts .animated-content"), "clean.css must strip reveal masks on model thoughts");
