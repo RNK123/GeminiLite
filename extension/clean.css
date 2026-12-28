@@ -116,6 +116,8 @@ html:not(.gl-raw-ui) {
   & [data-test-id="mobile-open-for-business"],
   & [data-test-id="mobile-open-about-gemini"],
   & [data-test-id="mobile-open-gemini-app"],
+  & [data-test-id="overflow-popover-menu"],
+  & #p42-overflow-menu,
   & :is(.cdk-overlay-container, bard-sidenav, side-navigation-v2) :is([data-test-id="help-button"], [data-test-id="send-feedback-button"]),
   & :is(bard-sidenav, side-navigation-v2) :is(
     [data-test-id*="my-stuff"],
@@ -136,6 +138,7 @@ html:not(.gl-raw-ui) {
     [data-test-id="your-day-side-nav-entry-button"],
     [data-test-id="agent-all-tasks-side-nav-entry-button"],
     [data-test-id="agent-schedules-side-nav-entry-button"],
+    [data-test-id="overflow-side-nav-entry-button"],
     [data-test-id="enterprise-label-collapsed-zero-state"],
     [data-test-id="side-nav-sparkle-badge"],
     [data-test-id="help-and-support-button"],
@@ -318,6 +321,7 @@ html:not(.gl-raw-ui) {
   & .response-streaming, & .streaming, & .streaming-text, & .show-text-animation,
   & .animated-content, & .word-fade-in, & .fade-in, & .text-reveal,
   & .modular-zero-state-container, & .assistant-messages-primary-container,
+  & .top-section-container, & .greeting-container,
   & .response-footer, & .thought-content-cap, & input-area-v2,
   & .user-query-container .query-text.query-text-animated {
     transition: none !important;

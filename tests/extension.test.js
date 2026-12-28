@@ -277,8 +277,11 @@ test("clean.css: balanced braces, strictly gl-raw-ui scoped, Dark/Light tokens &
   assert(streamingEnd !== -1, "clean.css streaming container block must be well-formed");
   const streamingBlock = css.slice(streamingIdx, streamingEnd + 1);
   assert(streamingBlock.includes("& input-area-v2,"), "clean.css must disable transitions on input-area-v2 so gl-input-ready reveals synchronously");
+  assert(streamingBlock.includes("& .top-section-container, & .greeting-container,"), "clean.css must disable greeting translate/entry animations to prevent initial vertical shift");
   assert(streamingBlock.includes("transition: none !important;"), "clean.css streaming containers must use transition: none !important (not 1ms)");
   assert(streamingBlock.includes("animation: none !important;"), "clean.css streaming containers must use animation: none !important (not 1ms)");
+  assert(css.includes('[data-test-id="overflow-side-nav-entry-button"]'), "clean.css must hide empty Plus sidenav overflow button");
+  assert(css.includes('[data-test-id="overflow-popover-menu"]') && css.includes("#p42-overflow-menu"), "clean.css must hide empty overflow popover menu");
   assert(css.includes("& model-thoughts .animated-content"), "clean.css must strip reveal masks on model thoughts");
   assert(css.includes("contain-intrinsic-size: auto 40px;"), "clean.css must virtualize offscreen sidebar items");
   assert(css.includes('bard-sidenav [data-test-id="conversation"]'), "clean.css must target explicit sidebar conversation selector");
@@ -1500,6 +1503,15 @@ test("clean-rules.js & clean.js: 32-bit SMI hashing, topLevelNodes fast-path & d
   env.observers[0].cb([{ type: "childList", target: body, addedNodes: [newHeader, newWrap] }]);
   assert(isHidden(newHeader.firstElementChild), "new SPA header apps button must be hidden");
   assert(isHidden(newDisclaimer), "new SPA disclaimer must be hidden");
+
+  // 4. Regression: Plus sidenav overflow trigger & popover menu are matched and hidden
+  assert(R.HIDE_TESTID_RE.test("overflow-side-nav-entry-button"), "HIDE_TESTID_RE must match overflow-side-nav-entry-button");
+  assert(R.HIDE_TESTID_RE.test("overflow-popover-menu"), "HIDE_TESTID_RE must match overflow-popover-menu");
+  const overflowBtn = el("button", { "data-test-id": "overflow-side-nav-entry-button" }, ["overflow-nav-item"], "Plus");
+  const nav = el("side-navigation-v2", {}, [], overflowBtn);
+  body.appendChild(nav);
+  env.observers[0].cb([{ type: "childList", target: body, addedNodes: [nav] }]);
+  assert(isHidden(overflowBtn), "overflow-side-nav-entry-button must be hidden");
 });
 
 // ============================================================================
