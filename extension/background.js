@@ -14,6 +14,7 @@ const AUTH_HOSTS = new Set([
 
 const recentUrls = new Map();
 const geminiChildTabs = new Map();
+let nativeHostMissing = false;
 
 const isGeminiPageUrl = (raw) =>
   typeof raw === "string" && (raw.startsWith("https://gemini.google.com/") || raw === "https://gemini.google.com");
@@ -41,35 +42,85 @@ function pruneMapByAge(map, maxAgeMs, nowMs) {
   }
 }
 
-function openExternal(url) {
+function openInBrowserTab(url, opts) {
+  if (!chrome.tabs || typeof chrome.tabs.create !== "function") return;
+  const createProps = { url, active: !(opts && opts.background) };
+  if (opts && typeof opts.openerTabId === "number") createProps.openerTabId = opts.openerTabId;
+  try {
+    quiet(chrome.tabs.create(createProps));
+  } catch (_) {}
+}
+
+function removeTab(tabId) {
+  try {
+    quiet(chrome.tabs.remove(tabId));
+  } catch (_) {}
+}
+
+function openExternal(url, opts) {
   if (!isExternalHttpUrl(url)) return false;
   const nowMs = Date.now();
   if (recentUrls.size > 0) pruneMapByAge(recentUrls, DEDUP_WINDOW_MS, nowMs);
-  if (recentUrls.has(url)) return true;
+  if (recentUrls.has(url)) {
+    if (!nativeHostMissing && opts && typeof opts.onNativeSuccess === "function") {
+      opts.onNativeSuccess();
+    }
+    return true;
+  }
   while (recentUrls.size >= MAX_RECENT_URLS) {
     recentUrls.delete(recentUrls.keys().next().value);
   }
   recentUrls.set(url, nowMs);
+
+  if (nativeHostMissing) {
+    if (opts && opts.fallbackToTab) openInBrowserTab(url, opts);
+    return true;
+  }
+
   try {
-    quiet(chrome.runtime.sendNativeMessage(NATIVE_HOST, { url }));
+    const res = chrome.runtime.sendNativeMessage(NATIVE_HOST, { url });
+    if (res && typeof res.then === "function") {
+      res.then(
+        (reply) => {
+          if (reply && reply.ok === false) {
+            if (opts && opts.fallbackToTab) openInBrowserTab(url, opts);
+            return;
+          }
+          if (opts && typeof opts.onNativeSuccess === "function") opts.onNativeSuccess();
+        },
+        () => {
+          nativeHostMissing = true;
+          if (opts && opts.fallbackToTab) openInBrowserTab(url, opts);
+        }
+      );
+    } else if (opts && typeof opts.onNativeSuccess === "function") {
+      opts.onNativeSuccess();
+    }
     return true;
   } catch (_) {
-    return false;
+    nativeHostMissing = true;
+    if (opts && opts.fallbackToTab) openInBrowserTab(url, opts);
+    return !!(opts && opts.fallbackToTab);
   }
 }
 
 function routeTab(tabId, url) {
-  if (isExternalHttpUrl(url)) {
-    openExternal(url);
-    try {
-      quiet(chrome.tabs.remove(tabId));
-    } catch (_) {}
-  }
+  if (nativeHostMissing || !isExternalHttpUrl(url)) return;
+  openExternal(url, {
+    fallbackToTab: false,
+    onNativeSuccess: () => removeTab(tabId),
+  });
 }
 
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   if (!msg || msg.type !== "openExternal") return false;
-  const ok = !!(sender && sender.tab && isGeminiPageUrl(sender.tab.url)) && openExternal(msg.url);
+  const ok =
+    !!(sender && sender.tab && isGeminiPageUrl(sender.tab.url)) &&
+    openExternal(msg.url, {
+      fallbackToTab: true,
+      background: !!msg.background,
+      openerTabId: sender && sender.tab ? sender.tab.id : undefined,
+    });
   sendResponse({ ok });
   return false;
 });
@@ -124,7 +175,7 @@ function onChildTabRemoved(tabId) {
 }
 
 chrome.tabs.onCreated.addListener((tab) => {
-  if (!tab || tab.id == null || tab.openerTabId == null) return;
+  if (nativeHostMissing || !tab || tab.id == null || tab.openerTabId == null) return;
   const candidate = tab.pendingUrl || tab.url || "";
   if (candidate && candidate !== "about:blank" && !isExternalHttpUrl(candidate)) return;
   const nowMs = Date.now();

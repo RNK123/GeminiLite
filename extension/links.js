@@ -28,10 +28,11 @@
     }
   };
 
-  const sendOpenExternal = (url) => {
+  const sendOpenExternal = (url, background = false) => {
     if (!url || typeof chrome === "undefined" || !chrome.runtime || typeof chrome.runtime.sendMessage !== "function") return;
     try {
-      const res = chrome.runtime.sendMessage({ type: "openExternal", url });
+      const msg = background ? { type: "openExternal", url, background: true } : { type: "openExternal", url };
+      const res = chrome.runtime.sendMessage(msg);
       if (res && typeof res.catch === "function") res.catch(() => {});
     } catch (_) {}
   };
@@ -76,7 +77,7 @@
     if (typeof e.preventDefault === "function") e.preventDefault();
     if (typeof e.stopPropagation === "function") e.stopPropagation();
     if (typeof e.stopImmediatePropagation === "function") e.stopImmediatePropagation();
-    sendOpenExternal(externalUrl);
+    sendOpenExternal(externalUrl, e.type === "auxclick" || !!e.ctrlKey || !!e.metaKey);
   };
 
   document.addEventListener("click", onLinkClick, true);
