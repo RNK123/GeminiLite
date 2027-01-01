@@ -511,11 +511,13 @@ fn build_direct_args(
                 }
             }
         }
-        // Prevent Wayland ANGLE partial-swap and CC 2-tile partial-raster stale-pixel jitter on localized repaints.
+        // Prevent Wayland ANGLE partial-swap stale-pixel jitter on localized repaints.
+        // NOTE: --disable-partial-raster is intentionally NOT forced by default anymore:
+        // forcing full raster on every repaint regresses performance on high-refresh
+        // displays (e.g. 1440p@180Hz). Entry jitter is handled via CSS transitions
+        // in clean.css. Users can still opt in via config_flags (--disable-partial-raster
+        // or --enable-partial-raster), handled by FlagMerger.
         merger.push_unique("--ui-disable-partial-swap");
-        if !merger.other.iter().any(|f| f == "--enable-partial-raster") {
-            merger.push_unique("--disable-partial-raster");
-        }
     } else {
         for feat in GPU_FEATURES {
             if !FlagMerger::has_feature(&merger.disable_features, feat) {
@@ -648,7 +650,7 @@ mod tests {
         assert!(count_prefix(&args, "--origin-to-force-quic-on=") == 0 && count_prefix(&args, "--js-flags=") == 0);
         assert!(!has(&args, "--in-process-gpu") && !has(&args, "--disable-site-isolation-trials"));
         assert!(has(&args, "--ui-toolkit=fallback") && has(&args, "--enable-wayland-ime") && has(&args, "--force-dark-mode"));
-        assert!(count_prefix(&args, "--ozone-platform") == 1 && has(&args, "--ozone-platform=wayland") && has(&args, "--use-gl=angle") && has(&args, "--use-angle=gl-egl") && has(&args, "--ui-disable-partial-swap") && has(&args, "--disable-partial-raster"));
+        assert!(count_prefix(&args, "--ozone-platform") == 1 && has(&args, "--ozone-platform=wayland") && has(&args, "--use-gl=angle") && has(&args, "--use-angle=gl-egl") && has(&args, "--ui-disable-partial-swap") && !has(&args, "--disable-partial-raster"));
         assert!(has(&args, "--disable-client-side-phishing-detection") && has(&args, "--disable-domain-reliability"));
         assert!(count_prefix(&args, "--force-gpu-mem-available-mb=") == 0 && has(&args, "--gpu-rasterization-msaa-sample-count=0") && has(&args, "--num-raster-threads=4"));
 
@@ -743,6 +745,21 @@ mod tests {
         let args_no_wl = build_direct_args(ISO_APP, vec![], ext, prof, false, PortalTheme::Dark, true);
         assert!(has(&args_no_wl, "--ozone-platform-hint=auto") && !has(&args_no_wl, "--ui-toolkit=fallback") && !has(&args_no_wl, "--ui-disable-partial-swap") && !has(&args_no_wl, "--disable-partial-raster"));
         assert!(count_prefix(&args_no_wl, "--disk-cache-dir=") == 0 && has(&args_no_wl, "--disk-cache-size=67108864"));
+    }
+
+    #[test]
+    fn test_disable_partial_raster_not_forced_by_default_on_wayland() {
+        let (ext, prof) = (Path::new(EXT_PATH), Path::new(PROF_PATH));
+        // By default on Wayland, --disable-partial-raster must NOT be forced.
+        let args = build_direct_args(ISO_APP, vec![], ext, prof, true, PortalTheme::Dark, true);
+        assert!(!has(&args, "--disable-partial-raster"));
+        assert!(has(&args, "--ui-disable-partial-swap"));
+        // Explicit opt-in via config_flags is preserved.
+        let args_explicit = build_direct_args(ISO_APP, vec!["--disable-partial-raster".to_string()], ext, prof, true, PortalTheme::Dark, true);
+        assert!(has(&args_explicit, "--disable-partial-raster"));
+        // Explicit --enable-partial-raster is also preserved.
+        let args_enable = build_direct_args(ISO_APP, vec!["--enable-partial-raster".to_string()], ext, prof, true, PortalTheme::Dark, true);
+        assert!(has(&args_enable, "--enable-partial-raster"));
     }
 
     #[test]
