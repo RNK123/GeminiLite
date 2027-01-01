@@ -18,7 +18,10 @@ $(TARGET): $(SOURCES)
 
 test:
 	cargo test
-	@command -v node >/dev/null 2>&1 && node tests/extension.test.js || true
+	@if command -v node >/dev/null 2>&1; then \
+		node tests/extension.test.js && \
+		node --test tests/anti1211-and-hub.test.mjs; \
+	fi
 
 e2e:
 	@command -v node >/dev/null 2>&1 && node tests/e2e-chromium-logs.mjs || true
