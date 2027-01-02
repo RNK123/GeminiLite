@@ -195,6 +195,10 @@ pub fn open_url_in_default_browser(url: &str, clean_ld: Option<&str>) -> Result<
     Err(last_err.unwrap_or_else(|| "no external browser opener available".to_string()))
 }
 
+fn err_json(msg: &str) -> Cow<'static, str> {
+    Cow::Owned(format!("{{\"ok\":false,\"error\":\"{}\"}}", json_escape(msg)))
+}
+
 pub fn run_native_host(data_dir: &Path) -> i32 {
     let stdin = io::stdin();
     let stdout = io::stdout();
@@ -204,24 +208,21 @@ pub fn run_native_host(data_dir: &Path) -> i32 {
     let mut children: Vec<Child> = Vec::new();
     let mut frame = Vec::with_capacity(256);
 
-    loop {
+    let exit_code = loop {
         children.retain_mut(|c| matches!(c.try_wait(), Ok(None)));
-
         match read_frame(&mut reader, &mut frame) {
             Ok(true) => {}
-            Ok(false) => {
-                children.retain_mut(|c| matches!(c.try_wait(), Ok(None)));
-                return 0;
-            }
+            Ok(false) => break 0,
             Err(err) => {
-                children.retain_mut(|c| matches!(c.try_wait(), Ok(None)));
                 diag::append_entry(data_dir, "ERROR", "native-host", &err.to_string());
-                return 1;
+                break 1;
             }
         }
 
-        let response: Cow<'static, str> = match extract_url_field(&frame) {
+        let response = match extract_url_field(&frame) {
+            None => Cow::Borrowed("{\"ok\":false,\"error\":\"missing url\"}"),
             Some(url) => match validate_external_url(&url) {
+                Err(reason) => err_json(reason),
                 Ok(valid_url) => match open_url_in_default_browser(valid_url, clean_ld.as_deref()) {
                     Ok(child) => {
                         children.push(child);
@@ -229,31 +230,24 @@ pub fn run_native_host(data_dir: &Path) -> i32 {
                     }
                     Err(err) => {
                         diag::append_entry(data_dir, "ERROR", "native-host", &err);
-                        Cow::Owned(format!(
-                            "{{\"ok\":false,\"error\":\"{}\"}}",
-                            json_escape(&err)
-                        ))
+                        err_json(&err)
                     }
                 },
-                Err(reason) => Cow::Owned(format!(
-                    "{{\"ok\":false,\"error\":\"{}\"}}",
-                    json_escape(reason)
-                )),
             },
-            None => Cow::Borrowed("{\"ok\":false,\"error\":\"missing url\"}"),
         };
 
         if frame.capacity() > 1024 {
             frame.clear();
             frame.shrink_to(1024);
         }
-
         if let Err(err) = write_frame(&mut writer, &response) {
-            children.retain_mut(|c| matches!(c.try_wait(), Ok(None)));
             diag::append_entry(data_dir, "ERROR", "native-host", &err.to_string());
-            return 1;
+            break 1;
         }
-    }
+    };
+
+    children.retain_mut(|c| matches!(c.try_wait(), Ok(None)));
+    exit_code
 }
 
 #[cfg(test)]

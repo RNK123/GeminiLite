@@ -19,8 +19,7 @@ $(TARGET): $(SOURCES)
 test:
 	cargo test
 	@if command -v node >/dev/null 2>&1; then \
-		node tests/extension.test.js && \
-		node --test tests/anti1211-and-hub.test.mjs; \
+		node tests/extension.test.js && node --test tests/anti1211-and-hub.test.mjs; \
 	fi
 
 e2e:
@@ -42,28 +41,20 @@ check:
 install: $(TARGET)
 	install -Dm755 $(TARGET) $(BINDIR)/gemini-lite
 	rm -rf "$(EXTDIR)"
-	@for f in $(EXT_FILES); do \
-		install -Dm644 "extension/$$f" "$(EXTDIR)/$$f"; \
-	done
+	@for f in $(EXT_FILES); do install -Dm644 "extension/$$f" "$(EXTDIR)/$$f"; done
 	install -Dm644 assets/gemini-lite.svg $(ICONDIR)/gemini-lite.svg
 	install -d $(APPDIR)
 	sed "s|@BINDIR@|$(BINDIR)|g" assets/gemini-lite.desktop > $(APPDIR)/gemini-lite.desktop
 	chmod 644 $(APPDIR)/gemini-lite.desktop
 	"$(BINDIR)/gemini-lite" --install-native-host
 	@mkdir -p "$(HOME)/.config"
-	@if ! grep -Eq -- "^--load-extension=([^,]*,)*$(EXTDIR)(,|$$)" "$(FLAGS_CONF)" 2>/dev/null; then \
-		printf '%s\n%s\n' "# GeminiLite Clean UI extension (auto-loaded by helium-wrapper)" "--load-extension=$(EXTDIR)" >> "$(FLAGS_CONF)"; \
-	fi
-	@if ! grep -q -- "^--ozone-platform-hint=" "$(FLAGS_CONF)" 2>/dev/null && \
-	    ! grep -q -- "^--ozone-platform=" "$(FLAGS_CONF)" 2>/dev/null; then \
-		printf '%s\n%s\n' "# GeminiLite native Wayland (crisp fractional scaling + 180 Hz frame pacing)" "--ozone-platform-hint=auto" >> "$(FLAGS_CONF)"; \
-	fi
-	@if ! grep -qxF -- "--enable-gpu-rasterization" "$(FLAGS_CONF)" 2>/dev/null; then \
-		printf '%s\n' "--enable-gpu-rasterization" >> "$(FLAGS_CONF)"; \
-	fi
-	@if ! grep -qxF -- "--enable-zero-copy" "$(FLAGS_CONF)" 2>/dev/null; then \
-		printf '%s\n' "--enable-zero-copy" >> "$(FLAGS_CONF)"; \
-	fi
+	@grep -Eq -- "^--load-extension=([^,]*,)*$(EXTDIR)(,|$$)" "$(FLAGS_CONF)" 2>/dev/null || \
+		printf '%s\n%s\n' "# GeminiLite Clean UI extension (auto-loaded by helium-wrapper)" "--load-extension=$(EXTDIR)" >> "$(FLAGS_CONF)"
+	@grep -Eq -- "^--ozone-platform(-hint)?=" "$(FLAGS_CONF)" 2>/dev/null || \
+		printf '%s\n%s\n' "# GeminiLite native Wayland (crisp fractional scaling + 180 Hz frame pacing)" "--ozone-platform-hint=auto" >> "$(FLAGS_CONF)"
+	@for flag in --enable-gpu-rasterization --enable-zero-copy; do \
+		grep -qxF -- "$$flag" "$(FLAGS_CONF)" 2>/dev/null || printf '%s\n' "$$flag" >> "$(FLAGS_CONF)"; \
+	done
 	@command -v gtk-update-icon-cache >/dev/null 2>&1 && gtk-update-icon-cache -f -t $(PREFIX)/share/icons/hicolor || true
 	@command -v update-desktop-database >/dev/null 2>&1 && update-desktop-database $(APPDIR) || true
 
@@ -77,7 +68,6 @@ uninstall:
 			-e '\|^--load-extension=$(EXTDIR)$$|d' \
 			-e '\|^# GeminiLite native Wayland|d' \
 			-e '\|^--ozone-platform-hint=auto$$|d' \
-			`# Legacy GPU acceleration flags from older GeminiLite versions` \
 			-e '\|^# GeminiLite GPU acceleration|d' \
 			-e '\|^--enable-features=Vulkan,DefaultANGLEVulkan,VulkanFromANGLE$$|d' \
 			-e '\|^--enable-gpu-rasterization$$|d' \

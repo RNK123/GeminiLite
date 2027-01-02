@@ -65,12 +65,8 @@ fn parse_done_callback(msg: &DBusMsg) -> Option<(bool, Option<(u32, String)>)> {
     if msg.mtype != MSG_METHOD_CALL || msg.member.as_deref() != Some("Done") {
         return None;
     }
-    let found = msg.body_bool()?;
-    let reply_to = msg
-        .expects_reply()
-        .then(|| msg.sender.clone().map(|s| (msg.serial, s)))
-        .flatten();
-    Some((found, reply_to))
+    let reply_to = msg.expects_reply().then_some(msg.sender.as_ref()).flatten().map(|s| (msg.serial, s.clone()));
+    Some((msg.body_bool()?, reply_to))
 }
 
 const DONE_WAIT_TIMEOUT: Duration = Duration::from_millis(40);
@@ -79,42 +75,31 @@ const PORTAL_WAIT_DEADLINE: Duration = Duration::from_millis(150);
 const DONE_WAIT_MAX_READS: usize = 64;
 
 fn load_script_id(conn: &mut DBusConn, load_body: &[u8], plugin: &str) -> Option<Result<i32, ()>> {
-    let reply = conn.call_simple(
-        KWIN_DEST,
-        SCRIPTING_PATH,
-        SCRIPTING_IFACE,
-        "loadScript",
-        "ss",
-        load_body,
-    )?;
-    if reply.is_error() {
-        return Some(Err(()));
+    for attempt in 0..2 {
+        let reply = conn.call_simple(
+            KWIN_DEST,
+            SCRIPTING_PATH,
+            SCRIPTING_IFACE,
+            "loadScript",
+            "ss",
+            load_body,
+        )?;
+        if reply.is_error() {
+            return Some(Err(()));
+        }
+        if !reply.is_reply() {
+            return None;
+        }
+        let id = reply.body_i32()?;
+        if id >= 0 {
+            return Some(Ok(id));
+        }
+        if attempt == 0 {
+            // Stale plugin left behind by PID reuse after a crash: unload and retry once.
+            let _ = conn.call_str_arg(KWIN_DEST, SCRIPTING_PATH, SCRIPTING_IFACE, "unloadScript", plugin);
+        }
     }
-    if !reply.is_reply() {
-        return None;
-    }
-    let id = reply.body_i32()?;
-    if id >= 0 {
-        return Some(Ok(id));
-    }
-    // Stale plugin left behind by PID reuse after a crash: unload and retry once.
-    let _ = conn.call_str_arg(KWIN_DEST, SCRIPTING_PATH, SCRIPTING_IFACE, "unloadScript", plugin);
-    let retry = conn.call_simple(
-        KWIN_DEST,
-        SCRIPTING_PATH,
-        SCRIPTING_IFACE,
-        "loadScript",
-        "ss",
-        load_body,
-    )?;
-    if retry.is_error() {
-        return Some(Err(()));
-    }
-    if !retry.is_reply() {
-        return None;
-    }
-    let retry_id = retry.body_i32()?;
-    (retry_id >= 0).then_some(Ok(retry_id))
+    None
 }
 
 pub(crate) fn execute_script_dbus(

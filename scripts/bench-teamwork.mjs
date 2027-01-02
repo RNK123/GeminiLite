@@ -1,21 +1,7 @@
 #!/usr/bin/env node
 /**
- * Deterministic Teamwork optimization benchmark harness for GeminiLite.
- *
- * Measures:
- *   1. Extension perf.js hot-path interception throughput (fetch, sendBeacon, matchMedia)
- *   2. Real Chromium (Brave) CDP benchmark on a local intercepted https://gemini.google.com/app
- *      fixture (zero network):
- *        - clean.js cold init latency on a 60-turn heavy conversation DOM
- *        - Streaming LLM response mutation storm (400 token mutations inside model-response)
- *        - Sidebar + Material overlay menu injection & cleanup storm
- *   3. Rust release binary size and CLI --version cold-start latency
- *
- * Enforces anti-gaming correctness assertions on every workload and prints a
- * single scalar score (SCORE_MS, lower=better) plus component metrics.
- *
- * Usage:
- *   bench-run node scripts/bench-teamwork.mjs [--runs=7] [--json] [--skip-build]
+ * Deterministic benchmark harness for GeminiLite (perf.js VM, Chromium CDP, Rust CLI).
+ * Usage: bench-run node scripts/bench-teamwork.mjs [--runs=7] [--json] [--skip-build]
  */
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -26,22 +12,17 @@ import { execFileSync, spawn } from 'node:child_process';
 import { performance } from 'node:perf_hooks';
 import { fileURLToPath } from 'node:url';
 
-const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const ROOT = path.resolve(__dirname, '..');
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const EXT_DIR = path.join(ROOT, 'extension');
 
 function parseArgs(argv) {
-  let runs = 7;
-  let json = false;
-  let skipBuild = false;
+  let runs = 7, json = false, skipBuild = false;
   for (const arg of argv) {
     if (arg === '--json') json = true;
     else if (arg === '--skip-build') skipBuild = true;
     else if (arg.startsWith('--runs=')) {
-      const n = Number(arg.slice('--runs='.length));
-      if (!Number.isInteger(n) || n < 3 || n > 15) {
-        throw new Error(`Invalid --runs value: ${arg} (expected integer 3..15)`);
-      }
+      const n = Number(arg.slice(7));
+      if (!Number.isInteger(n) || n < 3 || n > 15) throw new Error(`Invalid --runs value: ${arg} (expected integer 3..15)`);
       runs = n;
     }
   }
@@ -49,17 +30,13 @@ function parseArgs(argv) {
 }
 
 function median(values) {
-  const sorted = [...values].sort((a, b) => a - b);
-  const mid = Math.floor(sorted.length / 2);
-  return sorted.length % 2 === 1 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2;
+  const s = [...values].sort((a, b) => a - b);
+  const m = s.length >> 1;
+  return s.length & 1 ? s[m] : (s[m - 1] + s[m]) / 2;
 }
 
-function findBrowser() {
-  for (const bin of [process.env.BRAVE_BIN, '/usr/bin/brave', '/usr/bin/chromium', '/usr/bin/google-chrome']) {
-    if (bin && fs.existsSync(bin)) return bin;
-  }
-  return null;
-}
+const findBrowser = () =>
+  [process.env.BRAVE_BIN, '/usr/bin/brave', '/usr/bin/chromium', '/usr/bin/google-chrome'].find((b) => b && fs.existsSync(b)) || null;
 
 class CdpClient {
   constructor(wsUrl) {
@@ -67,31 +44,26 @@ class CdpClient {
     this.id = 0;
     this.pending = new Map();
     this.events = new Map();
-    this.ready = new Promise((resolve, reject) => {
-      this.ws.addEventListener('open', resolve, { once: true });
-      this.ws.addEventListener('error', reject, { once: true });
+    this.ready = new Promise((res, rej) => {
+      this.ws.addEventListener('open', res, { once: true });
+      this.ws.addEventListener('error', rej, { once: true });
     });
     this.ws.addEventListener('message', (ev) => {
       const msg = JSON.parse(ev.data);
       if (msg.id && this.pending.has(msg.id)) {
         const { resolve, reject } = this.pending.get(msg.id);
         this.pending.delete(msg.id);
-        if (msg.error) reject(new Error(`${msg.error.code}: ${msg.error.message}`));
-        else resolve(msg.result);
+        msg.error ? reject(new Error(`${msg.error.code}: ${msg.error.message}`)) : resolve(msg.result);
       } else if (msg.method) {
-        const handlers = this.events.get(msg.method);
-        if (handlers) for (const fn of handlers) fn(msg.params, msg.sessionId);
+        for (const fn of this.events.get(msg.method) || []) fn(msg.params, msg.sessionId);
       }
     });
   }
-  send(method, params = {}, sessionId = undefined) {
+  send(method, params = {}, sessionId) {
     const id = ++this.id;
     const payload = sessionId ? { id, method, params, sessionId } : { id, method, params };
     return new Promise((resolve, reject) => {
-      const timer = setTimeout(() => {
-        this.pending.delete(id);
-        reject(new Error(`CDP timeout: ${method}`));
-      }, 20000);
+      const timer = setTimeout(() => { this.pending.delete(id); reject(new Error(`CDP timeout: ${method}`)); }, 20000);
       this.pending.set(id, {
         resolve: (r) => { clearTimeout(timer); resolve(r); },
         reject: (e) => { clearTimeout(timer); reject(e); },
@@ -100,46 +72,32 @@ class CdpClient {
     });
   }
   on(method, fn) {
-    if (!this.events.has(method)) this.events.set(method, []);
-    this.events.get(method).push(fn);
+    const list = this.events.get(method) || [];
+    list.push(fn);
+    this.events.set(method, list);
   }
   close() { try { this.ws.close(); } catch {} }
 }
 
 function buildGeminiFixtureHtml(cleanCss) {
-  const turns = [];
-  for (let i = 0; i < 60; i++) {
-    turns.push(`
-      <div class="conversation-turn" data-turn="${i}">
-        <user-query><user-query-content><p>Question ${i}: Explain lock-free ring buffers and memory ordering.</p></user-query-content></user-query>
-        <model-response>
-          <response-container>
-            <message-content>
-              <markdown>
-                <p>Response paragraph ${i} with <strong>technical detail</strong> and inline <code>atomic_load_explicit</code>.</p>
-                <code-block><pre><code>for (size_t k = 0; k &lt; ${i + 10}; ++k) { sum += buf[k]; }</code></pre></code-block>
-              </markdown>
-            </message-content>
-          </response-container>
-        </model-response>
-      </div>`);
-  }
+  const turns = Array.from({ length: 60 }, (_, i) =>
+    `<div class="conversation-turn" data-turn="${i}">` +
+    `<user-query><user-query-content><p>Question ${i}: Explain lock-free ring buffers and memory ordering.</p></user-query-content></user-query>` +
+    `<model-response><response-container><message-content><markdown>` +
+    `<p>Response paragraph ${i} with <strong>technical detail</strong> and inline <code>atomic_load_explicit</code>.</p>` +
+    `<code-block><pre><code>for (size_t k = 0; k &lt; ${i + 10}; ++k) { sum += buf[k]; }</code></pre></code-block>` +
+    `</markdown></message-content></response-container></model-response></div>`
+  ).join('');
+  const convs = Array.from({ length: 30 }, (_, i) => `<a class="conversation" href="/app/c${i}">Conversation ${i}</a>`).join('');
 
   return `<!DOCTYPE html>
-<html lang="fr">
-<head>
-  <meta charset="utf-8" />
-  <title>Gemini Benchmark Fixture</title>
-  <style>${cleanCss}</style>
-</head>
+<html lang="fr"><head><meta charset="utf-8" /><title>Gemini Benchmark Fixture</title><style>${cleanCss}</style></head>
 <body>
-  <header role="banner">
-    <top-bar-actions>
-      <g1-dynamic-upsell-button id="hdr-upsell">Passer à Gemini Advanced</g1-dynamic-upsell-button>
-      <button id="hdr-apps" aria-label="Applications Google"><span class="google-symbols">apps</span></button>
-      <a id="hdr-account" href="https://accounts.google.com/SignOutOptions" aria-label="Compte Google: Test">Account</a>
-    </top-bar-actions>
-  </header>
+  <header role="banner"><top-bar-actions>
+    <g1-dynamic-upsell-button id="hdr-upsell">Passer à Gemini Advanced</g1-dynamic-upsell-button>
+    <button id="hdr-apps" aria-label="Applications Google"><span class="google-symbols">apps</span></button>
+    <a id="hdr-account" href="https://accounts.google.com/SignOutOptions" aria-label="Compte Google: Test">Account</a>
+  </top-bar-actions></header>
   <bard-sidenav role="navigation">
     <button id="nav-new-chat" data-test-id="side-nav-sparkle-button"><span class="google-symbols">edit_square</span>Nouvelle discussion</button>
     <my-stuff-side-nav-entry-button id="nav-mystuff"><span class="google-symbols">collections_bookmark</span>Mes contenus</my-stuff-side-nav-entry-button>
@@ -147,57 +105,39 @@ function buildGeminiFixtureHtml(cleanCss) {
     <side-nav-activity-button id="nav-activity"><span class="google-symbols">history</span>Activité</side-nav-activity-button>
     <desktop-get-app-button id="nav-getapp"><span class="google-symbols">download</span>Télécharger l'appli</desktop-get-app-button>
     <side-nav-action-button id="nav-settings"><span class="google-symbols">settings</span>Paramètres</side-nav-action-button>
-    <conversations-list id="conv-list">
-      ${Array.from({ length: 30 }, (_, i) => `<a class="conversation" href="/app/c${i}">Conversation ${i}</a>`).join('')}
-    </conversations-list>
+    <conversations-list id="conv-list">${convs}</conversations-list>
     <location-footer id="nav-loc">Paris, France — D'après votre adresse IP</location-footer>
   </bard-sidenav>
-  <main id="chat-root">
-    ${turns.join('')}
-  </main>
+  <main id="chat-root">${turns}</main>
   <div id="bottom-bar">
     <input-area-v2 id="prompt-input"><rich-textarea contenteditable="true">Posez une question à Gemini</rich-textarea></input-area-v2>
     <hallucination-disclaimer id="disclaimer">Gemini peut afficher des informations inexactes.</hallucination-disclaimer>
   </div>
   <div class="cdk-overlay-container" id="overlay-root"></div>
-</body>
-</html>`;
+</body></html>`;
 }
 
 function benchmarkPerfJsVm(perfSource, runs) {
   const script = new vm.Script(perfSource, { filename: 'perf.js' });
-
-  function makeSandbox(rawUiVal) {
+  const makeSandbox = (rawUiVal) => {
     const classes = new Set();
     const origFetch = () => Promise.resolve({ status: 200 });
     const origBeacon = () => true;
     const origMatchMedia = (q) => ({ matches: false, media: q });
-    const sandbox = {
+    const sb = {
       location: { hostname: 'gemini.google.com', href: 'https://gemini.google.com/app' },
-      document: {
-        documentElement: {
-          classList: {
-            contains: (c) => classes.has(c),
-            add: (c) => classes.add(c),
-            remove: (c) => classes.delete(c),
-          },
-        },
-      },
+      document: { documentElement: { classList: { contains: (c) => classes.has(c), add: (c) => classes.add(c), remove: (c) => classes.delete(c) } } },
       localStorage: { getItem: (k) => (k === 'gl_raw_ui' ? rawUiVal : null) },
       navigator: { sendBeacon: origBeacon },
       fetch: origFetch,
       matchMedia: origMatchMedia,
-      classes,
-      origFetch,
-      origBeacon,
-      origMatchMedia,
+      classes, origFetch, origBeacon, origMatchMedia,
     };
-    sandbox.window = sandbox;
-    sandbox.globalThis = sandbox;
-    return vm.createContext(sandbox);
-  }
+    sb.window = sb.globalThis = sb;
+    return vm.createContext(sb);
+  };
 
-  // Anti-1211 & anti-gaming verification: perf.js must sync gl-raw-ui without monkey-patching built-ins
+  // Anti-1211: perf.js must sync gl-raw-ui without monkey-patching built-ins
   const ctxClean = makeSandbox(null);
   script.runInContext(ctxClean);
   assert.equal(ctxClean.classes.has('gl-raw-ui'), false, 'gl-raw-ui must be absent by default');
@@ -215,60 +155,39 @@ function benchmarkPerfJsVm(perfSource, runs) {
     for (let r = 0; r < 180; r++) {
       hotCtx.classes.clear();
       script.runInContext(hotCtx);
-      if (hotCtx.classes.has('gl-raw-ui')) acc += 1;
+      if (hotCtx.classes.has('gl-raw-ui')) acc++;
     }
     return acc;
   };
-
-  for (let w = 0; w < 2; w++) runBatch();
-  const samples = [];
-  for (let i = 0; i < runs; i++) {
+  runBatch(); runBatch();
+  return median(Array.from({ length: runs }, () => {
     const t0 = performance.now();
-    const acc = runBatch();
-    assert.equal(acc, 180);
-    samples.push(performance.now() - t0);
-  }
-  return median(samples);
+    assert.equal(runBatch(), 180);
+    return performance.now() - t0;
+  }));
 }
 
 async function benchmarkBrowserCleanJs(cleanCss, perfJs, cleanJs, runs) {
   const bin = findBrowser();
   if (!bin) throw new Error('No Chromium/Brave binary found for GeminiLite browser benchmark');
 
-  const fixtureHtml = buildGeminiFixtureHtml(cleanCss);
-  const fixtureB64 = Buffer.from(fixtureHtml, 'utf8').toString('base64');
+  const fixtureB64 = Buffer.from(buildGeminiFixtureHtml(cleanCss), 'utf8').toString('base64');
   const userDataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'geminilite-bench-'));
-  let proc = null;
-  let cdp = null;
+  let proc = null, cdp = null;
 
   try {
-    const args = [
-      '--headless=new',
-      '--no-first-run',
-      '--no-default-browser-check',
-      '--disable-extensions',
-      '--disable-crash-reporter',
-      '--noerrdialogs',
-      '--disable-background-networking',
-      '--disable-component-update',
-      '--disable-sync',
-      '--disable-gpu',
-      '--disable-dev-shm-usage',
-      '--window-size=1280,820',
-      '--remote-debugging-port=0',
-      `--user-data-dir=${userDataDir}`,
-      'about:blank',
-    ];
-    proc = spawn(bin, args, {
-      stdio: ['ignore', 'ignore', 'pipe'],
-      env: { ...process.env, XDG_CONFIG_HOME: userDataDir, XDG_CACHE_HOME: userDataDir },
-    });
+    proc = spawn(bin, [
+      '--headless=new', '--no-first-run', '--no-default-browser-check', '--disable-extensions',
+      '--disable-crash-reporter', '--noerrdialogs', '--disable-background-networking',
+      '--disable-component-update', '--disable-sync', '--disable-gpu', '--disable-dev-shm-usage',
+      '--window-size=1280,820', '--remote-debugging-port=0', `--user-data-dir=${userDataDir}`, 'about:blank',
+    ], { stdio: ['ignore', 'ignore', 'pipe'], env: { ...process.env, XDG_CONFIG_HOME: userDataDir, XDG_CACHE_HOME: userDataDir } });
 
     let stderr = '';
     const wsUrl = await new Promise((resolve, reject) => {
       const timer = setTimeout(() => reject(new Error(`Browser launch timeout:\n${stderr}`)), 20000);
-      proc.stderr.on('data', (chunk) => {
-        stderr += chunk.toString();
+      proc.stderr.on('data', (c) => {
+        stderr += c.toString();
         const m = stderr.match(/DevTools listening on (ws:\/\/[^\s]+)/);
         if (m) { clearTimeout(timer); resolve(m[1]); }
       });
@@ -277,15 +196,10 @@ async function benchmarkBrowserCleanJs(cleanCss, perfJs, cleanJs, runs) {
 
     cdp = new CdpClient(wsUrl);
     await cdp.ready;
-
     const { targetInfos } = await cdp.send('Target.getTargets');
     const pageTarget = targetInfos.find((t) => t.type === 'page');
     assert.ok(pageTarget, 'Expected page target');
-    const { sessionId: sid } = await cdp.send('Target.attachToTarget', {
-      targetId: pageTarget.targetId,
-      flatten: true,
-    });
-
+    const { sessionId: sid } = await cdp.send('Target.attachToTarget', { targetId: pageTarget.targetId, flatten: true });
     await cdp.send('Page.enable', {}, sid);
     await cdp.send('Runtime.enable', {}, sid);
     await cdp.send('Fetch.enable', { patterns: [{ urlPattern: 'https://gemini.google.com/*' }] }, sid);
@@ -304,33 +218,18 @@ async function benchmarkBrowserCleanJs(cleanCss, perfJs, cleanJs, runs) {
 
     const evalIn = async (expression) => {
       const r = await cdp.send('Runtime.evaluate', { expression, awaitPromise: true, returnByValue: true }, sid);
-      if (r.exceptionDetails) {
-        throw new Error(`Browser eval exception: ${r.exceptionDetails.exception?.description || r.exceptionDetails.text}`);
-      }
+      if (r.exceptionDetails) throw new Error(`Browser eval exception: ${r.exceptionDetails.exception?.description || r.exceptionDetails.text}`);
       return r.result?.value;
     };
 
     let loadResolver = null;
-    cdp.on('Page.loadEventFired', (_p, s) => {
-      if (s === sid && loadResolver) {
-        const resolve = loadResolver;
-        loadResolver = null;
-        resolve();
-      }
-    });
-
-    const loadFixture = async () => {
-      const loaded = new Promise((resolve) => { loadResolver = resolve; });
-      await cdp.send('Page.navigate', { url: 'https://gemini.google.com/app' }, sid);
-      await loaded;
-    };
-
-    const initSamples = [];
-    const streamSamples = [];
-    const navMenuSamples = [];
+    cdp.on('Page.loadEventFired', (_p, s) => { if (s === sid && loadResolver) { const r = loadResolver; loadResolver = null; r(); } });
+    const initSamples = [], streamSamples = [], navMenuSamples = [];
 
     for (let runIdx = 0; runIdx < runs + 1; runIdx++) {
-      await loadFixture();
+      const loaded = new Promise((r) => { loadResolver = r; });
+      await cdp.send('Page.navigate', { url: 'https://gemini.google.com/app' }, sid);
+      await loaded;
       await evalIn(perfJs);
 
       const initRes = await evalIn(`(() => {
@@ -346,18 +245,12 @@ async function benchmarkBrowserCleanJs(cleanCss, perfJs, cleanJs, runs) {
         };
         return {
           dt,
-          hiddenUpsell: isHidden('hdr-upsell'),
-          hiddenApps: isHidden('hdr-apps'),
-          hiddenMystuff: isHidden('nav-mystuff'),
-          hiddenGems: isHidden('nav-gems'),
-          hiddenActivity: isHidden('nav-activity'),
-          hiddenGetapp: isHidden('nav-getapp'),
-          hiddenDisclaimer: isHidden('disclaimer'),
-          hiddenLoc: isHidden('nav-loc'),
-          visibleAccount: !isHidden('hdr-account'),
-          visibleNewChat: !isHidden('nav-new-chat'),
-          visibleSettings: !isHidden('nav-settings'),
-          visibleInput: !isHidden('prompt-input'),
+          hiddenUpsell: isHidden('hdr-upsell'), hiddenApps: isHidden('hdr-apps'),
+          hiddenMystuff: isHidden('nav-mystuff'), hiddenGems: isHidden('nav-gems'),
+          hiddenActivity: isHidden('nav-activity'), hiddenGetapp: isHidden('nav-getapp'),
+          hiddenDisclaimer: isHidden('disclaimer'), hiddenLoc: isHidden('nav-loc'),
+          visibleAccount: !isHidden('hdr-account'), visibleNewChat: !isHidden('nav-new-chat'),
+          visibleSettings: !isHidden('nav-settings'), visibleInput: !isHidden('prompt-input'),
         };
       })()`);
 
@@ -372,11 +265,9 @@ async function benchmarkBrowserCleanJs(cleanCss, perfJs, cleanJs, runs) {
       assert.equal(initRes.visibleSettings, true, 'nav-settings must remain visible');
       assert.equal(initRes.visibleInput, true, 'prompt-input must remain visible');
 
-      // Streaming LLM response mutation storm (5 microtask waves x 250 token nodes inside model-response)
       const streamMs = await evalIn(`(async () => {
-        const md = document.querySelector('model-response markdown');
         const p = document.createElement('p');
-        md.appendChild(p);
+        document.querySelector('model-response markdown').appendChild(p);
         await Promise.resolve();
         const t0 = performance.now();
         for (let wave = 0; wave < 5; wave++) {
@@ -391,7 +282,6 @@ async function benchmarkBrowserCleanJs(cleanCss, perfJs, cleanJs, runs) {
         return performance.now() - t0;
       })()`);
 
-      // Dynamic overlay menu + sidebar item injection storm (4 microtask waves)
       const navMenuRes = await evalIn(`(async () => {
         const overlay = document.getElementById('overlay-root');
         const nav = document.querySelector('bard-sidenav');
@@ -429,12 +319,11 @@ async function benchmarkBrowserCleanJs(cleanCss, perfJs, cleanJs, runs) {
       })()`);
       assert.ok(navMenuRes.hiddenHelp >= 5, `Anti-gaming: expected >=5 hidden menu 'Aide' items, got ${navMenuRes.hiddenHelp}`);
       assert.ok(navMenuRes.visibleSettings >= 5, `Anti-gaming: expected >=5 visible 'Contexte personnel' items, got ${navMenuRes.visibleSettings}`);
-      const navMenuMs = navMenuRes.dt;
 
       if (runIdx > 0) {
         initSamples.push(initRes.dt);
         streamSamples.push(streamMs);
-        navMenuSamples.push(navMenuMs);
+        navMenuSamples.push(navMenuRes.dt);
       }
     }
 
@@ -444,7 +333,7 @@ async function benchmarkBrowserCleanJs(cleanCss, perfJs, cleanJs, runs) {
       menuAndNavStormMs: median(navMenuSamples),
     };
   } finally {
-    if (cdp) cdp.close();
+    cdp?.close();
     if (proc) {
       proc.kill('SIGTERM');
       await new Promise((r) => setTimeout(r, 150));
@@ -455,56 +344,35 @@ async function benchmarkBrowserCleanJs(cleanCss, perfJs, cleanJs, runs) {
 }
 
 function benchmarkRustCli(runs, skipBuild) {
-  if (!skipBuild) {
-    execFileSync('cargo', ['build', '--release', '-j4'], { cwd: ROOT, stdio: 'pipe' });
-  }
+  if (!skipBuild) execFileSync('cargo', ['build', '--release', '-j4'], { cwd: ROOT, stdio: 'pipe' });
   const binPath = path.join(ROOT, 'target', 'release', 'gemini-lite');
-  if (!fs.existsSync(binPath)) {
-    throw new Error(`Missing release binary: ${binPath}`);
-  }
-  const binBytes = fs.statSync(binPath).size;
-
-  // Warmup
+  if (!fs.existsSync(binPath)) throw new Error(`Missing release binary: ${binPath}`);
   const verOut = execFileSync(binPath, ['--version'], { encoding: 'utf8' });
   assert.ok(verOut.toLowerCase().includes('geminilite'), `Unexpected --version output: ${verOut}`);
-
-  const samples = [];
-  for (let i = 0; i < runs; i++) {
+  const cliStartMs = median(Array.from({ length: runs }, () => {
     const t0 = performance.now();
     execFileSync(binPath, ['--version'], { stdio: 'pipe' });
-    samples.push(performance.now() - t0);
-  }
-  return { binBytes, cliStartMs: median(samples) };
+    return performance.now() - t0;
+  }));
+  return { binBytes: fs.statSync(binPath).size, cliStartMs };
 }
 
 async function main() {
   const { runs, json, skipBuild } = parseArgs(process.argv.slice(2));
-
-  const perfJs = fs.readFileSync(path.join(EXT_DIR, 'perf.js'), 'utf8');
-  const cleanJs =
-    fs.readFileSync(path.join(EXT_DIR, 'clean-rules.js'), 'utf8') +
-    '\n' +
-    fs.readFileSync(path.join(EXT_DIR, 'clean.js'), 'utf8');
-  const cleanCss = fs.readFileSync(path.join(EXT_DIR, 'clean.css'), 'utf8');
-  const manifest = JSON.parse(fs.readFileSync(path.join(EXT_DIR, 'manifest.json'), 'utf8'));
+  const readExt = (f) => fs.readFileSync(path.join(EXT_DIR, f), 'utf8');
+  const perfJs = readExt('perf.js');
+  const cleanJs = `${readExt('clean-rules.js')}\n${readExt('clean.js')}`;
+  const cleanCss = readExt('clean.css');
+  const manifest = JSON.parse(readExt('manifest.json'));
   const extFileSet = new Set(['manifest.json']);
   if (manifest.background?.service_worker) extFileSet.add(manifest.background.service_worker);
-  for (const res of manifest.declarative_net_request?.rule_resources ?? []) {
-    if (res.path) extFileSet.add(res.path);
-  }
-  for (const cs of manifest.content_scripts ?? []) {
-    for (const f of cs.css ?? []) extFileSet.add(f);
-    for (const f of cs.js ?? []) extFileSet.add(f);
-  }
-  const extBytes = [...extFileSet].reduce(
-    (acc, f) => acc + fs.statSync(path.join(EXT_DIR, f)).size,
-    0
-  );
+  for (const r of manifest.declarative_net_request?.rule_resources ?? []) if (r.path) extFileSet.add(r.path);
+  for (const cs of manifest.content_scripts ?? []) for (const f of [...(cs.css ?? []), ...(cs.js ?? [])]) extFileSet.add(f);
+  const extBytes = [...extFileSet].reduce((acc, f) => acc + fs.statSync(path.join(EXT_DIR, f)).size, 0);
 
   const perfInterceptMs = benchmarkPerfJsVm(perfJs, runs);
   const browserRes = await benchmarkBrowserCleanJs(cleanCss, perfJs, cleanJs, runs);
   const rustRes = benchmarkRustCli(runs, skipBuild);
-
   const scoreMs = Math.exp(
     0.30 * Math.log(Math.max(0.05, browserRes.cleanInitMs)) +
     0.25 * Math.log(Math.max(0.05, browserRes.streamMutationStormMs)) +
@@ -513,22 +381,8 @@ async function main() {
     0.10 * Math.log(Math.max(0.05, rustRes.cliStartMs))
   );
 
-  const out = {
-    scoreMs,
-    cleanInitMs: browserRes.cleanInitMs,
-    streamMutationStormMs: browserRes.streamMutationStormMs,
-    menuAndNavStormMs: browserRes.menuAndNavStormMs,
-    perfInterceptMs,
-    cliStartMs: rustRes.cliStartMs,
-    binBytes: rustRes.binBytes,
-    extBytes,
-    runs,
-  };
-
-  if (json) {
-    console.log(JSON.stringify(out, null, 2));
-    return;
-  }
+  const out = { scoreMs, ...browserRes, perfInterceptMs, ...rustRes, extBytes, runs };
+  if (json) return console.log(JSON.stringify(out, null, 2));
 
   console.log('=== GEMINILITE TEAMWORK BENCHMARK SUMMARY ===');
   console.log(`SCORE_MS=${scoreMs.toFixed(4)}`);

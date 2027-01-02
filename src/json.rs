@@ -19,19 +19,6 @@ pub(crate) fn skip_ws(bytes: &[u8], mut i: usize) -> usize {
     i
 }
 
-#[inline]
-pub(crate) fn trim_ascii(slice: &[u8]) -> &[u8] {
-    let mut start = 0;
-    let mut end = slice.len();
-    while start < end && matches!(slice[start], b' ' | b'\t' | b'\n' | b'\r') {
-        start += 1;
-    }
-    while end > start && matches!(slice[end - 1], b' ' | b'\t' | b'\n' | b'\r') {
-        end -= 1;
-    }
-    &slice[start..end]
-}
-
 pub(crate) fn parse_string_end(bytes: &[u8], start: usize) -> Option<usize> {
     if start >= bytes.len() || bytes[start] != b'"' {
         return None;
@@ -152,18 +139,19 @@ pub(crate) fn is_valid_root_object(bytes: &[u8]) -> bool {
         && parse_value(bytes, start, 0).is_some_and(|end| skip_ws(bytes, end) == bytes.len())
 }
 
+fn is_wrapped_eq(bytes: &[u8], span: (usize, usize), open: u8, close: u8, inner: &[u8]) -> bool {
+    bytes
+        .get(span.0..span.1)
+        .and_then(|s| s.strip_prefix(&[open])?.strip_suffix(&[close]))
+        .is_some_and(|mid| mid.trim_ascii() == inner)
+}
+
 pub(crate) fn is_empty_object(bytes: &[u8], span: (usize, usize)) -> bool {
-    span.1 >= span.0 + 2
-        && bytes[span.0] == b'{'
-        && bytes[span.1 - 1] == b'}'
-        && trim_ascii(&bytes[span.0 + 1..span.1 - 1]).is_empty()
+    is_wrapped_eq(bytes, span, b'{', b'}', b"")
 }
 
 pub(crate) fn is_single_one_array(bytes: &[u8], span: (usize, usize)) -> bool {
-    span.1 >= span.0 + 2
-        && bytes[span.0] == b'['
-        && bytes[span.1 - 1] == b']'
-        && trim_ascii(&bytes[span.0 + 1..span.1 - 1]) == b"1"
+    is_wrapped_eq(bytes, span, b'[', b']', b"1")
 }
 
 fn parse_hex_u16(bytes: &[u8], start: usize) -> Option<u16> {
@@ -245,7 +233,7 @@ mod tests {
     #[test]
     fn test_scanner_and_validators() {
         assert_eq!(skip_bom_and_ws(b"\xEF\xBB\xBF \t\r\n{}"), 7);
-        assert_eq!(trim_ascii(b" \t[ 1 ]\r\n"), b"[ 1 ]");
+        assert_eq!(b" \t[ 1 ]\r\n".trim_ascii(), b"[ 1 ]");
         assert!(is_valid_root_object(br#"{"a":[1,-2.5e+3,true,false,null,"x\u0041"]}"#));
         assert!(is_valid_root_object("\u{FEFF}{}".as_bytes()));
         assert!(!is_valid_root_object(b"[]"));

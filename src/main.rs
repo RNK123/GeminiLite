@@ -52,18 +52,19 @@ fn print_usage() {
     );
 }
 
-pub fn home_dir() -> PathBuf {
-    env::var_os("HOME")
+fn env_path_or(var: &str, fallback: impl FnOnce() -> PathBuf) -> PathBuf {
+    env::var_os(var)
         .filter(|v| !v.is_empty())
         .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("."))
+        .unwrap_or_else(fallback)
+}
+
+pub fn home_dir() -> PathBuf {
+    env_path_or("HOME", || PathBuf::from("."))
 }
 
 pub fn config_dir() -> PathBuf {
-    env::var_os("XDG_CONFIG_HOME")
-        .filter(|v| !v.is_empty())
-        .map(PathBuf::from)
-        .unwrap_or_else(|| home_dir().join(".config"))
+    env_path_or("XDG_CONFIG_HOME", || home_dir().join(".config"))
 }
 
 pub fn write_atomic(target: &Path, content: &[u8]) -> io::Result<()> {
@@ -79,11 +80,13 @@ pub fn write_atomic(target: &Path, content: &[u8]) -> io::Result<()> {
 }
 
 fn data_dir() -> PathBuf {
-    env::var_os("XDG_DATA_HOME")
-        .filter(|v| !v.is_empty())
-        .map(PathBuf::from)
-        .unwrap_or_else(|| home_dir().join(".local/share"))
-        .join("gemini-lite")
+    env_path_or("XDG_DATA_HOME", || home_dir().join(".local/share")).join("gemini-lite")
+}
+
+fn launch_helium(mode: LaunchMode, portal_theme: Option<dbus::PortalTheme>) {
+    let data = data_dir();
+    diag::install_panic_hook(data.clone());
+    helium::launch(mode, &data.join("extension"), &data.join("profile"), portal_theme);
 }
 
 fn parse_args<I: IntoIterator<Item = String>>(args: I) -> Result<CliAction, String> {
@@ -181,13 +184,7 @@ fn main() {
         Ok(CliAction::Close) => {
             let _ = kwin::run_action(Action::Close, false);
         }
-        Ok(CliAction::Launch(mode)) => {
-            let data = data_dir();
-            diag::install_panic_hook(data.clone());
-            let ext = data.join("extension");
-            let profile = data.join("profile");
-            helium::launch(mode, &ext, &profile, None);
-        }
+        Ok(CliAction::Launch(mode)) => launch_helium(mode, None),
         Ok(act @ (CliAction::Toggle(_) | CliAction::FocusOrLaunch(_))) => {
             let (kwin_act, mode) = match act {
                 CliAction::Toggle(mode) => (Action::Toggle, mode),
@@ -196,11 +193,7 @@ fn main() {
             };
             let outcome = kwin::run_action(kwin_act, mode.isolated);
             if !outcome.handled {
-                let data = data_dir();
-                diag::install_panic_hook(data.clone());
-                let ext = data.join("extension");
-                let profile = data.join("profile");
-                helium::launch(mode, &ext, &profile, outcome.portal_theme);
+                launch_helium(mode, outcome.portal_theme);
             }
         }
         Err(other) => {
@@ -221,102 +214,54 @@ mod tests {
 
     #[test]
     fn test_parse_cli_flags() {
-        let iso_app = LaunchMode {
-            isolated: true,
-            app_mode: true,
-            gpu_backend: GpuBackend::Auto,
-        };
-        let shared_app = LaunchMode {
-            isolated: false,
-            app_mode: true,
-            gpu_backend: GpuBackend::Auto,
-        };
-        let iso_win = LaunchMode {
-            isolated: true,
-            app_mode: false,
-            gpu_backend: GpuBackend::Auto,
-        };
-        let shared_win = LaunchMode {
-            isolated: false,
-            app_mode: false,
-            gpu_backend: GpuBackend::Auto,
-        };
-        let iso_gl = LaunchMode {
-            isolated: true,
-            app_mode: true,
-            gpu_backend: GpuBackend::GlEgl,
-        };
-        let iso_vk = LaunchMode {
-            isolated: true,
-            app_mode: true,
-            gpu_backend: GpuBackend::Vulkan,
-        };
+        const fn mode(isolated: bool, app_mode: bool, gpu_backend: GpuBackend) -> LaunchMode {
+            LaunchMode { isolated, app_mode, gpu_backend }
+        }
+        let iso_app = mode(true, true, GpuBackend::Auto);
+        let shared_app = mode(false, true, GpuBackend::Auto);
+        let iso_win = mode(true, false, GpuBackend::Auto);
+        let shared_win = mode(false, false, GpuBackend::Auto);
+        let iso_gl = mode(true, true, GpuBackend::GlEgl);
+        let iso_vk = mode(true, true, GpuBackend::Vulkan);
 
-        assert_eq!(parse(&[]), Ok(CliAction::FocusOrLaunch(iso_app)));
-        assert_eq!(parse(&["-h"]), Ok(CliAction::Help));
-        assert_eq!(parse(&["--help"]), Ok(CliAction::Help));
-        assert_eq!(parse(&["-v"]), Ok(CliAction::Version));
-        assert_eq!(parse(&["--version"]), Ok(CliAction::Version));
-        assert_eq!(parse(&["--extension-path"]), Ok(CliAction::ExtensionPath));
-        assert_eq!(parse(&["--logs"]), Ok(CliAction::Logs));
-        assert_eq!(parse(&["--native-host"]), Ok(CliAction::NativeHost));
-        assert_eq!(
-            parse(&["--install-native-host"]),
-            Ok(CliAction::InstallNativeHost)
-        );
-        assert_eq!(
-            parse(&[native_host::ALLOWED_ORIGIN]),
-            Ok(CliAction::NativeHost)
-        );
-        assert_eq!(parse(&["--close"]), Ok(CliAction::Close));
-        assert_eq!(parse(&["--quit"]), Ok(CliAction::Close));
-        assert_eq!(parse(&["--new-chat"]), Ok(CliAction::Launch(iso_app)));
-        assert_eq!(
-            parse(&["--new-chat", "--shared-profile"]),
-            Ok(CliAction::Launch(shared_app))
-        );
-        assert_eq!(parse(&["--isolated"]), Ok(CliAction::Launch(iso_app)));
-        assert_eq!(parse(&["--clean-profile"]), Ok(CliAction::Launch(iso_app)));
-        assert_eq!(
-            parse(&["--shared-profile"]),
-            Ok(CliAction::Launch(shared_app))
-        );
-        assert_eq!(parse(&["--gpu-backend=gl"]), Ok(CliAction::Launch(iso_gl)));
-        assert_eq!(
-            parse(&["--gpu-backend=gl-egl"]),
-            Ok(CliAction::Launch(iso_gl))
-        );
-        assert_eq!(
-            parse(&["--gpu-backend=vulkan"]),
-            Ok(CliAction::Launch(iso_vk))
-        );
-        assert_eq!(
-            parse(&["--toggle", "--gpu-backend=vulkan"]),
-            Ok(CliAction::Toggle(iso_vk))
-        );
-        assert_eq!(parse(&["--window"]), Ok(CliAction::Launch(iso_win)));
-        assert_eq!(parse(&["--no-app"]), Ok(CliAction::Launch(iso_win)));
-        assert_eq!(
-            parse(&["--window", "--shared-profile"]),
-            Ok(CliAction::Launch(shared_win))
-        );
-        assert_eq!(parse(&["--toggle"]), Ok(CliAction::Toggle(iso_app)));
-        assert_eq!(
-            parse(&["--toggle", "--isolated"]),
-            Ok(CliAction::Toggle(iso_app))
-        );
-        assert_eq!(
-            parse(&["--toggle", "--shared-profile"]),
-            Ok(CliAction::Toggle(shared_app))
-        );
-        assert_eq!(
-            parse(&["--shared-profile", "--toggle"]),
-            Ok(CliAction::Toggle(shared_app))
-        );
-        assert_eq!(
-            parse(&["--toggle", "--window"]),
-            Ok(CliAction::Toggle(iso_win))
-        );
-        assert_eq!(parse(&["--unknown"]), Err("--unknown".to_string()));
+        let cases: &[(&[&str], Result<CliAction, &str>)] = &[
+            (&[], Ok(CliAction::FocusOrLaunch(iso_app))),
+            (&["-h"], Ok(CliAction::Help)),
+            (&["--help"], Ok(CliAction::Help)),
+            (&["-v"], Ok(CliAction::Version)),
+            (&["--version"], Ok(CliAction::Version)),
+            (&["--extension-path"], Ok(CliAction::ExtensionPath)),
+            (&["--logs"], Ok(CliAction::Logs)),
+            (&["--native-host"], Ok(CliAction::NativeHost)),
+            (&["--install-native-host"], Ok(CliAction::InstallNativeHost)),
+            (&[native_host::ALLOWED_ORIGIN], Ok(CliAction::NativeHost)),
+            (&["--close"], Ok(CliAction::Close)),
+            (&["--quit"], Ok(CliAction::Close)),
+            (&["--new-chat"], Ok(CliAction::Launch(iso_app))),
+            (&["--new-chat", "--shared-profile"], Ok(CliAction::Launch(shared_app))),
+            (&["--isolated"], Ok(CliAction::Launch(iso_app))),
+            (&["--clean-profile"], Ok(CliAction::Launch(iso_app))),
+            (&["--shared-profile"], Ok(CliAction::Launch(shared_app))),
+            (&["--gpu-backend=gl"], Ok(CliAction::Launch(iso_gl))),
+            (&["--gpu-backend=gl-egl"], Ok(CliAction::Launch(iso_gl))),
+            (&["--gpu-backend=vulkan"], Ok(CliAction::Launch(iso_vk))),
+            (&["--toggle", "--gpu-backend=vulkan"], Ok(CliAction::Toggle(iso_vk))),
+            (&["--window"], Ok(CliAction::Launch(iso_win))),
+            (&["--no-app"], Ok(CliAction::Launch(iso_win))),
+            (&["--window", "--shared-profile"], Ok(CliAction::Launch(shared_win))),
+            (&["--toggle"], Ok(CliAction::Toggle(iso_app))),
+            (&["--toggle", "--isolated"], Ok(CliAction::Toggle(iso_app))),
+            (&["--toggle", "--shared-profile"], Ok(CliAction::Toggle(shared_app))),
+            (&["--shared-profile", "--toggle"], Ok(CliAction::Toggle(shared_app))),
+            (&["--toggle", "--window"], Ok(CliAction::Toggle(iso_win))),
+            (&["--unknown"], Err("--unknown")),
+        ];
+        for (args, expected) in cases {
+            assert_eq!(
+                parse(args).as_ref().map_err(String::as_str),
+                expected.as_ref().map_err(|e| *e),
+                "unexpected parse result for {args:?}"
+            );
+        }
     }
 }

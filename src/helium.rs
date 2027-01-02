@@ -50,8 +50,7 @@ const ISOLATED_DISABLE_FEATURES: &[&str] = &[
     "Prewarm", "DsePreload2", "SpeculationRules", "WebNN", "MetricsReporting", "EnableDrDc",
 ];
 
-// Passive idle reclaimers only (avoid PartitionAlloc/Zstd latency, Canvas2DHibernation*,
-// IntensiveWakeUpThrottling, AlignWakeUps, MemoryPurgeOnFreeze, V8MemoryReducerDelay, ANGLETrimMemory).
+// Passive idle reclaimers only (no hibernation/throttling/freeze/Zstd).
 const ISOLATED_ENABLE_FEATURES: &[&str] = &[
     "ReclaimOldPrepaintTiles", "ReclaimPrepaintTilesWhenIdle", "EvictionUnlocksResources",
     "MemoryCacheIntelligentPruning",
@@ -88,6 +87,20 @@ pub struct LaunchMode {
     pub gpu_backend: GpuBackend,
 }
 
+fn spawn_exec(bin: impl AsRef<OsStr>, args: &[String], arenas: Option<&str>, ld_path: Option<&str>) -> std::io::Error {
+    let mut cmd = Command::new(bin);
+    cmd.args(args).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+    if let Some(ld) = ld_path {
+        cmd.env("CHROME_VERSION_EXTRA", "Arch Linux")
+            .env("CHROME_WRAPPER", HELIUM_WRAPPER)
+            .env("LD_LIBRARY_PATH", ld);
+    }
+    if let Some(a) = arenas {
+        cmd.env("MALLOC_ARENA_MAX", a);
+    }
+    cmd.exec()
+}
+
 pub fn launch(
     mode: LaunchMode,
     ext_dir: &Path,
@@ -96,9 +109,7 @@ pub fn launch(
 ) {
     let host_bin = crate::native_host::resolve_host_binary();
     if mode.isolated {
-        if !profile_dir.is_dir() {
-            let _ = fs::create_dir_all(profile_dir);
-        }
+        let _ = fs::create_dir_all(profile_dir);
         prefs::prepare_isolated_profile(profile_dir);
         let _ = crate::native_host::ensure_manifest(profile_dir, &host_bin);
     } else {
@@ -120,19 +131,12 @@ pub fn launch(
         let args = build_direct_args(
             mode, config_flags, ext_dir, profile_dir, wayland_active, effective_portal_theme, has_vulkan_icd,
         );
-        let ld_path = build_ld_library_path(env::var("LD_LIBRARY_PATH").ok().as_deref());
-        let mut cmd = Command::new(HELIUM_BIN);
-        cmd.args(&args)
-            .env("CHROME_VERSION_EXTRA", "Arch Linux")
-            .env("CHROME_WRAPPER", HELIUM_WRAPPER)
-            .env("LD_LIBRARY_PATH", ld_path)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null());
-        if let Some(arenas) = default_arenas {
-            cmd.env("MALLOC_ARENA_MAX", arenas);
-        }
-        last_err = Some(cmd.exec());
+        let ld_path = build_ld_library_path_with_dirs(
+            env::var("LD_LIBRARY_PATH").ok().as_deref(),
+            Path::new(HELIUM_LIB_DIR).is_dir(),
+            Path::new(HELIUM_LIB_TARGET_DIR).is_dir(),
+        );
+        last_err = Some(spawn_exec(HELIUM_BIN, &args, default_arenas, Some(&ld_path)));
     }
     let fallback_args = if mode.isolated {
         let effective_portal_theme = resolve_portal_theme(
@@ -145,15 +149,7 @@ pub fn launch(
         vec!["--class=gemini-lite".to_string(), GEMINI_URL.to_string()]
     };
     for bin in ["helium-browser", HELIUM_WRAPPER] {
-        let mut cmd = Command::new(bin);
-        cmd.args(&fallback_args)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null());
-        if let Some(arenas) = default_arenas {
-            cmd.env("MALLOC_ARENA_MAX", arenas);
-        }
-        last_err = Some(cmd.exec());
+        last_err = Some(spawn_exec(bin, &fallback_args, default_arenas, None));
     }
 
     if let Some(err) = last_err {
@@ -180,20 +176,12 @@ fn is_wayland_session() -> bool {
     env::var_os("WAYLAND_DISPLAY").is_some_and(|v| !v.is_empty())
 }
 
-#[inline]
-fn contains_ascii_case_insensitive(haystack: &[u8], needle_lower: &[u8]) -> bool {
-    needle_lower.is_empty()
-        || haystack
-            .windows(needle_lower.len())
-            .any(|w| w.eq_ignore_ascii_case(needle_lower))
-}
-
 fn is_hw_vulkan_json(p: &Path) -> bool {
     p.extension().is_some_and(|e| e.eq_ignore_ascii_case("json"))
         && p.file_name().and_then(|n| n.to_str()).is_some_and(|n| {
-            let b = n.as_bytes();
-            !contains_ascii_case_insensitive(b, b"lvp")
-                && !contains_ascii_case_insensitive(b, b"swiftshader")
+            [b"lvp".as_slice(), b"swiftshader".as_slice()].iter().all(|bad| {
+                !n.as_bytes().windows(bad.len()).any(|w| w.eq_ignore_ascii_case(bad))
+            })
         })
 }
 
@@ -208,17 +196,11 @@ fn has_hardware_vulkan_icd_from(
             return entries.map(Path::new).any(|p| p.is_file() && is_hw_vulkan_json(p));
         }
     }
-    for dir in dirs {
-        if let Ok(entries) = fs::read_dir(dir) {
-            for entry in entries.flatten() {
-                let p = entry.path();
-                if p.is_file() && is_hw_vulkan_json(&p) {
-                    return true;
-                }
-            }
-        }
-    }
-    false
+    dirs.iter()
+        .flat_map(|dir| fs::read_dir(dir).into_iter().flatten())
+        .flatten()
+        .map(|e| e.path())
+        .any(|p| p.is_file() && is_hw_vulkan_json(&p))
 }
 
 fn has_hardware_vulkan_icd() -> bool {
@@ -226,14 +208,6 @@ fn has_hardware_vulkan_icd() -> bool {
     let vk_icd_filenames = env::var("VK_ICD_FILENAMES").ok();
     let dirs = [Path::new("/usr/share/vulkan/icd.d"), Path::new("/etc/vulkan/icd.d")];
     has_hardware_vulkan_icd_from(vk_driver_files.as_deref(), vk_icd_filenames.as_deref(), &dirs)
-}
-
-fn build_ld_library_path(existing: Option<&str>) -> String {
-    build_ld_library_path_with_dirs(
-        existing,
-        Path::new(HELIUM_LIB_DIR).is_dir(),
-        Path::new(HELIUM_LIB_TARGET_DIR).is_dir(),
-    )
 }
 
 fn build_ld_library_path_with_dirs(
@@ -389,8 +363,8 @@ impl FlagMerger {
             // Launcher always sets its own --app=https://gemini.google.com/app at the end.
         } else if let Some(prefix) = single_value_prefix(&flag) {
             self.set_or_replace_prefix(prefix, flag);
-        } else if !self.other.iter().any(|f| f == &flag) {
-            self.other.push(flag);
+        } else {
+            self.push_unique(&flag);
         }
     }
 
@@ -513,19 +487,13 @@ fn build_direct_args(
                 merger.set_or_replace_prefix("--use-angle=", "--use-angle=gl-egl".to_string());
             }
             GpuBackend::Auto | GpuBackend::Vulkan => {
-                // Default to lightweight ANGLE gl-egl on Wayland (avoids Vulkan ICD/pipeline RAM & cold-start overhead).
                 if !merger.has_prefix("--use-gl=") && !merger.has_prefix("--use-angle=") {
                     merger.push_unique("--use-gl=angle");
                     merger.push_unique("--use-angle=gl-egl");
                 }
             }
         }
-        // Prevent Wayland ANGLE partial-swap stale-pixel jitter on localized repaints.
-        // NOTE: --disable-partial-raster is intentionally NOT forced by default anymore:
-        // forcing full raster on every repaint regresses performance on high-refresh
-        // displays (e.g. 1440p@180Hz). Entry jitter is handled via CSS transitions
-        // in clean.css. Users can still opt in via config_flags (--disable-partial-raster
-        // or --enable-partial-raster), handled by FlagMerger.
+        // Prevent Wayland ANGLE partial-swap jitter without forcing --disable-partial-raster.
         merger.push_unique("--ui-disable-partial-swap");
     } else {
         for feat in GPU_FEATURES {
@@ -552,20 +520,17 @@ fn build_direct_args(
             format!("--disable-extensions-except={}", ext_dir.display()),
         );
         // Keep persistent NVMe Cache + V8 Code Cache inside the isolated profile.
-        if !merger.has_prefix("--disk-cache-size=") {
-            merger.push_unique(&format!("--disk-cache-size={DISK_CACHE_SIZE_BYTES}"));
-        }
-        if !merger.has_prefix("--renderer-process-limit=") {
-            merger.push_unique(&format!("--renderer-process-limit={RENDERER_PROCESS_LIMIT}"));
-        }
-        if !merger.has_prefix("--gpu-program-cache-size-kb=") {
-            merger.push_unique(&format!("--gpu-program-cache-size-kb={GPU_PROGRAM_CACHE_SIZE_KB}"));
-        }
-        if !merger.has_prefix("--gpu-rasterization-msaa-sample-count=") {
-            merger.push_unique("--gpu-rasterization-msaa-sample-count=0");
-        }
-        if !merger.has_prefix("--num-raster-threads=") {
-            merger.push_unique(&format!("--num-raster-threads={}", default_raster_threads()));
+        let raster_threads = default_raster_threads().to_string();
+        for (prefix, val) in [
+            ("--disk-cache-size=", DISK_CACHE_SIZE_BYTES),
+            ("--renderer-process-limit=", RENDERER_PROCESS_LIMIT),
+            ("--gpu-program-cache-size-kb=", GPU_PROGRAM_CACHE_SIZE_KB),
+            ("--gpu-rasterization-msaa-sample-count=", "0"),
+            ("--num-raster-threads=", raster_threads.as_str()),
+        ] {
+            if !merger.has_prefix(prefix) {
+                merger.push_unique(&format!("{prefix}{val}"));
+            }
         }
         for flag in ISOLATED_COLD_START_FLAGS {
             merger.push_unique(flag);

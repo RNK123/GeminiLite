@@ -22,6 +22,9 @@ const HDR_DESTINATION: u8 = 6;
 const HDR_SENDER: u8 = 7;
 const HDR_SIGNATURE: u8 = 8;
 
+const PORTAL_DEST: &str = "org.freedesktop.portal.Desktop";
+const PORTAL_PATH: &str = "/org/freedesktop/portal/desktop";
+const PORTAL_IFACE: &str = "org.freedesktop.portal.Settings";
 const DEFAULT_TIMEOUT: Duration = Duration::from_millis(250);
 const MAX_BODY_LEN: usize = 1024 * 1024;
 
@@ -56,19 +59,16 @@ impl DBusMsg {
         (self.flags & FLAG_NO_REPLY_EXPECTED) == 0
     }
 
+    fn body_u32_head(&self) -> Option<[u8; 4]> {
+        self.body.get(0..4)?.try_into().ok()
+    }
+
     pub fn body_bool(&self) -> Option<bool> {
-        if self.body.len() < 4 {
-            return None;
-        }
-        let v = u32::from_ne_bytes(self.body[0..4].try_into().ok()?);
-        Some(v != 0)
+        Some(u32::from_ne_bytes(self.body_u32_head()?) != 0)
     }
 
     pub fn body_i32(&self) -> Option<i32> {
-        if self.body.len() < 4 {
-            return None;
-        }
-        Some(i32::from_ne_bytes(self.body[0..4].try_into().ok()?))
+        Some(i32::from_ne_bytes(self.body_u32_head()?))
     }
 
     fn body_str(&self) -> Option<String> {
@@ -80,20 +80,13 @@ impl DBusMsg {
         // Handles both ReadOne -> v(u) and Read -> v(v(u)).
         let mut pos = 0usize;
         for _ in 0..3 {
-            let sig_len = *self.body.get(pos)? as usize;
-            let sig_start = pos + 1;
-            let sig_end = sig_start.checked_add(sig_len)?;
-            let sig = self.body.get(sig_start..sig_end)?;
-            if *self.body.get(sig_end)? != 0 {
-                return None;
-            }
-            pos = sig_end + 1;
+            let (sig, next) = dec_sig(&self.body, pos)?;
+            pos = next;
             match sig {
                 b"v" => continue,
                 b"u" => {
                     pos = align_up(pos, 4);
-                    let bytes: [u8; 4] = self.body.get(pos..pos + 4)?.try_into().ok()?;
-                    return Some(u32::from_ne_bytes(bytes));
+                    return Some(u32::from_ne_bytes(self.body.get(pos..pos + 4)?.try_into().ok()?));
                 }
                 _ => return None,
             }
@@ -134,24 +127,24 @@ fn enc_sig(buf: &mut Vec<u8>, sig: &str) {
     buf.push(0);
 }
 
-fn enc_hdr_str(fields: &mut Vec<u8>, code: u8, type_sig: &str, val: &str) {
+fn enc_hdr_prefix(fields: &mut Vec<u8>, code: u8, type_sig: &str) {
     pad_to(fields, 8);
     fields.push(code);
     enc_sig(fields, type_sig);
+}
+
+fn enc_hdr_str(fields: &mut Vec<u8>, code: u8, type_sig: &str, val: &str) {
+    enc_hdr_prefix(fields, code, type_sig);
     enc_str(fields, val);
 }
 
 fn enc_hdr_sig(fields: &mut Vec<u8>, code: u8, val: &str) {
-    pad_to(fields, 8);
-    fields.push(code);
-    enc_sig(fields, "g");
+    enc_hdr_prefix(fields, code, "g");
     enc_sig(fields, val);
 }
 
 fn enc_hdr_u32(fields: &mut Vec<u8>, code: u8, val: u32) {
-    pad_to(fields, 8);
-    fields.push(code);
-    enc_sig(fields, "u");
+    enc_hdr_prefix(fields, code, "u");
     pad_to(fields, 4);
     fields.extend_from_slice(&val.to_ne_bytes());
 }
@@ -240,20 +233,20 @@ fn decode_percent(input: &str) -> Cow<'_, str> {
         return Cow::Borrowed(input);
     }
     let bytes = input.as_bytes();
-    let mut out = Vec::with_capacity(bytes.len());
-    let mut i = 0;
+    let (mut out, mut i) = (Vec::with_capacity(bytes.len()), 0);
     while i < bytes.len() {
         if bytes[i] == b'%'
-            && i + 2 < bytes.len()
-            && let Ok(hex) = std::str::from_utf8(&bytes[i + 1..i + 3])
-            && let Ok(val) = u8::from_str_radix(hex, 16)
+            && let Some(val) = bytes
+                .get(i + 1..i + 3)
+                .and_then(|s| std::str::from_utf8(s).ok())
+                .and_then(|hex| u8::from_str_radix(hex, 16).ok())
         {
             out.push(val);
             i += 3;
-            continue;
+        } else {
+            out.push(bytes[i]);
+            i += 1;
         }
-        out.push(bytes[i]);
-        i += 1;
     }
     Cow::Owned(String::from_utf8_lossy(&out).into_owned())
 }
@@ -299,15 +292,12 @@ fn connect_session_socket() -> Option<UnixStream> {
 }
 
 fn current_uid_hex() -> Option<String> {
-    const HEX: &[u8; 16] = b"0123456789abcdef";
-    let uid = fs::metadata("/proc/self").ok()?.uid();
-    let uid_str = uid.to_string();
-    let mut hex = String::with_capacity(uid_str.len() * 2);
-    for b in uid_str.bytes() {
-        hex.push(HEX[(b >> 4) as usize] as char);
-        hex.push(HEX[(b & 0x0f) as usize] as char);
-    }
-    Some(hex)
+    let uid = fs::metadata("/proc/self").ok()?.uid().to_string();
+    Some(uid.bytes().fold(String::with_capacity(uid.len() * 2), |mut s, b| {
+        use std::fmt::Write as _;
+        let _ = write!(s, "{b:02x}");
+        s
+    }))
 }
 
 impl DBusConn {
@@ -488,29 +478,6 @@ impl DBusConn {
         Some(serial)
     }
 
-    pub fn call_no_reply(
-        &mut self,
-        dest: &str,
-        path: &str,
-        iface: &str,
-        member: &str,
-        sig: &str,
-        body: &[u8],
-    ) {
-        let serial = self.alloc_serial();
-        let msg = build_method_call(
-            serial,
-            FLAG_NO_REPLY_EXPECTED,
-            dest,
-            path,
-            iface,
-            member,
-            sig,
-            body,
-        );
-        let _ = self.write_all(&msg);
-    }
-
     pub fn call_no_reply_str_arg(
         &mut self,
         dest: &str,
@@ -521,7 +488,9 @@ impl DBusConn {
     ) {
         let mut body = Vec::with_capacity(arg.len() + 8);
         enc_str(&mut body, arg);
-        self.call_no_reply(dest, path, iface, member, "s", &body);
+        let serial = self.alloc_serial();
+        let msg = build_method_call(serial, FLAG_NO_REPLY_EXPECTED, dest, path, iface, member, "s", &body);
+        let _ = self.write_all(&msg);
     }
 
     pub fn call_str_arg(
@@ -546,47 +515,24 @@ impl DBusConn {
         sig: &str,
         body: &[u8],
     ) -> Option<DBusMsg> {
-        self.call(dest, path, iface, member, sig, body, &mut |_| {})
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    pub fn call<F: FnMut(&DBusMsg)>(
-        &mut self,
-        dest: &str,
-        path: &str,
-        iface: &str,
-        member: &str,
-        sig: &str,
-        body: &[u8],
-        on_other: &mut F,
-    ) -> Option<DBusMsg> {
         let serial = self.send_call(dest, path, iface, member, sig, body)?;
-
         for _ in 0..64 {
             let incoming = self.recv_msg()?;
             if incoming.reply_serial == Some(serial) {
                 return Some(incoming);
             }
-            on_other(&incoming);
         }
         None
     }
 
     fn query_portal_read(&mut self, method: &str, body: &[u8]) -> Option<DBusMsg> {
-        self.call_simple("org.freedesktop.portal.Desktop", "/org/freedesktop/portal/desktop", "org.freedesktop.portal.Settings", method, "ss", body)
-            .filter(|m| m.is_reply())
+        self.call_simple(PORTAL_DEST, PORTAL_PATH, PORTAL_IFACE, method, "ss", body)
+            .filter(DBusMsg::is_reply)
     }
 
     pub fn send_portal_read_one(&mut self) -> Option<u32> {
         let body = portal_color_scheme_body();
-        self.send_call(
-            "org.freedesktop.portal.Desktop",
-            "/org/freedesktop/portal/desktop",
-            "org.freedesktop.portal.Settings",
-            "ReadOne",
-            "ss",
-            &body,
-        )
+        self.send_call(PORTAL_DEST, PORTAL_PATH, PORTAL_IFACE, "ReadOne", "ss", &body)
     }
 
     pub fn query_portal_read_fallback(&mut self) -> PortalTheme {
@@ -618,7 +564,7 @@ pub fn decode_portal_theme_msg(reply: Option<DBusMsg>) -> PortalTheme {
 
 fn query_portal_theme_on_stream(stream: UnixStream, uid_hex: &str) -> PortalTheme {
     let body = portal_color_scheme_body();
-    let read_one = build_method_call(2, 0, "org.freedesktop.portal.Desktop", "/org/freedesktop/portal/desktop", "org.freedesktop.portal.Settings", "ReadOne", "ss", &body);
+    let read_one = build_method_call(2, 0, PORTAL_DEST, PORTAL_PATH, PORTAL_IFACE, "ReadOne", "ss", &body);
     let Some(mut conn) = DBusConn::connect_on_stream(stream, uid_hex, &read_one, Duration::from_millis(150)) else {
         return PortalTheme::Unavailable;
     };

@@ -8,6 +8,9 @@
     fn has(args: &[String], flag: &str) -> bool { args.iter().any(|a| a == flag) }
     fn count_prefix(args: &[String], prefix: &str) -> usize { args.iter().filter(|a| a.starts_with(prefix)).count() }
     fn find_prefix<'a>(args: &'a [String], prefix: &str) -> &'a str { args.iter().find(|a| a.starts_with(prefix)).unwrap() }
+    fn build(mode: LaunchMode, conf: Vec<String>, wayland: bool, theme: PortalTheme, vk: bool) -> Vec<String> {
+        build_direct_args(mode, conf, Path::new(EXT_PATH), Path::new(PROF_PATH), wayland, theme, vk)
+    }
 
     #[test]
     fn test_parse_flags_content_comments_quotes_and_safety() {
@@ -117,31 +120,28 @@
 
     #[test]
     fn test_portal_theme_and_toolkit_overrides() {
-        let (ext, prof) = (Path::new(EXT_PATH), Path::new(PROF_PATH));
-
-        let light = build_direct_args(ISO_APP, vec![], ext, prof, true, PortalTheme::Light, false);
+        let light = build(ISO_APP, vec![], true, PortalTheme::Light, false);
         assert!(has(&light, "--ui-toolkit=fallback") && has(&light, "--enable-wayland-ime") && !has(&light, "--force-dark-mode") && has(&light, "--use-angle=gl-egl"));
 
-        let unavail = build_direct_args(ISO_APP, vec![], ext, prof, true, PortalTheme::Unavailable, false);
+        let unavail = build(ISO_APP, vec![], true, PortalTheme::Unavailable, false);
         assert!(has(&unavail, "--ui-toolkit=fallback") && has(&unavail, "--enable-wayland-ime") && !has(&unavail, "--force-dark-mode"));
 
-        let user_gtk = build_direct_args(ISO_APP, vec!["--ui-toolkit=gtk".to_string()], ext, prof, true, PortalTheme::Dark, false);
+        let user_gtk = build(ISO_APP, vec!["--ui-toolkit=gtk".to_string()], true, PortalTheme::Dark, false);
         assert!(has(&user_gtk, "--ui-toolkit=gtk") && !has(&user_gtk, "--ui-toolkit=fallback") && !has(&user_gtk, "--force-dark-mode"));
 
-        let user_gtk4 = build_direct_args(ISO_APP, vec!["--gtk-version=4".to_string()], ext, prof, true, PortalTheme::Dark, false);
+        let user_gtk4 = build(ISO_APP, vec!["--gtk-version=4".to_string()], true, PortalTheme::Dark, false);
         assert!(has(&user_gtk4, "--gtk-version=4") && !has(&user_gtk4, "--ui-toolkit=fallback"));
     }
 
     #[test]
     fn test_respects_user_disk_cache_and_explicit_ozone_and_no_wayland() {
-        let (ext, prof) = (Path::new(EXT_PATH), Path::new(PROF_PATH));
         let conf = vec![
             "--disk-cache-dir=/custom/cache".to_string(),
             "--disk-cache-size=536870912".to_string(),
             "--ozone-platform-hint=auto".to_string(),
             "--ozone-platform=x11".to_string(),
         ];
-        let args = build_direct_args(ISO_APP, conf, ext, prof, true, PortalTheme::Dark, true);
+        let args = build(ISO_APP, conf, true, PortalTheme::Dark, true);
         assert!(has(&args, "--disk-cache-dir=/custom/cache") && has(&args, "--disk-cache-size=536870912") && count_prefix(&args, "--disk-cache-size=") == 1);
         assert!(has(&args, "--ozone-platform=x11") && !has(&args, "--ozone-platform=wayland"));
         assert!(!has(&args, "--ozone-platform-hint=auto") && !has(&args, "--ui-toolkit=fallback"));
@@ -150,34 +150,26 @@
             assert!(enabled.contains(vk));
         }
 
-        let args_no_wl = build_direct_args(ISO_APP, vec![], ext, prof, false, PortalTheme::Dark, true);
+        let args_no_wl = build(ISO_APP, vec![], false, PortalTheme::Dark, true);
         assert!(has(&args_no_wl, "--ozone-platform-hint=auto") && !has(&args_no_wl, "--ui-toolkit=fallback") && !has(&args_no_wl, "--ui-disable-partial-swap") && !has(&args_no_wl, "--disable-partial-raster"));
         assert!(count_prefix(&args_no_wl, "--disk-cache-dir=") == 0 && has(&args_no_wl, "--disk-cache-size=67108864"));
     }
 
     #[test]
     fn test_disable_partial_raster_not_forced_by_default_on_wayland() {
-        let (ext, prof) = (Path::new(EXT_PATH), Path::new(PROF_PATH));
-        // By default on Wayland, --disable-partial-raster must NOT be forced.
-        let args = build_direct_args(ISO_APP, vec![], ext, prof, true, PortalTheme::Dark, true);
-        assert!(!has(&args, "--disable-partial-raster"));
-        assert!(has(&args, "--ui-disable-partial-swap"));
-        // Explicit opt-in via config_flags is preserved.
-        let args_explicit = build_direct_args(ISO_APP, vec!["--disable-partial-raster".to_string()], ext, prof, true, PortalTheme::Dark, true);
-        assert!(has(&args_explicit, "--disable-partial-raster"));
-        // Explicit --enable-partial-raster is also preserved.
-        let args_enable = build_direct_args(ISO_APP, vec!["--enable-partial-raster".to_string()], ext, prof, true, PortalTheme::Dark, true);
-        assert!(has(&args_enable, "--enable-partial-raster"));
+        let args = build(ISO_APP, vec![], true, PortalTheme::Dark, true);
+        assert!(!has(&args, "--disable-partial-raster") && has(&args, "--ui-disable-partial-swap"));
+        assert!(has(&build(ISO_APP, vec!["--disable-partial-raster".to_string()], true, PortalTheme::Dark, true), "--disable-partial-raster"));
+        assert!(has(&build(ISO_APP, vec!["--enable-partial-raster".to_string()], true, PortalTheme::Dark, true), "--enable-partial-raster"));
     }
 
     #[test]
     fn test_build_direct_args_shared_preserves_profile() {
-        let (ext, prof) = (Path::new(EXT_PATH), Path::new(PROF_PATH));
         let conf_flags = vec![
             format!("--load-extension={EXT_PATH}"), "--ozone-platform-hint=x11".into(),
             "--enable-features=Vulkan,DefaultANGLEVulkan,VulkanFromANGLE".into(),
         ];
-        let args = build_direct_args(SHARED_APP, conf_flags, ext, prof, true, PortalTheme::Dark, false);
+        let args = build(SHARED_APP, conf_flags, true, PortalTheme::Dark, false);
 
         for forbidden in [
             "--user-data-dir=", "--disable-extensions-except=", "--disk-cache-dir=",
@@ -191,7 +183,7 @@
         assert!(has(&args, "--enable-gpu-rasterization") && has(&args, "--enable-zero-copy"));
         assert_eq!(args.last().map(String::as_str), Some("--app=https://gemini.google.com/app"));
 
-        let shared_wl = build_direct_args(SHARED_APP, vec!["--enable-features=Vulkan,DefaultANGLEVulkan,VulkanFromANGLE".into()], ext, prof, true, PortalTheme::Dark, false);
+        let shared_wl = build(SHARED_APP, vec!["--enable-features=Vulkan,DefaultANGLEVulkan,VulkanFromANGLE".into()], true, PortalTheme::Dark, false);
         assert!(count_prefix(&shared_wl, "--enable-features=") == 0 && !has(&shared_wl, "--ui-toolkit=fallback"));
     }
 
@@ -227,16 +219,11 @@
 
     #[test]
     fn test_wayland_toolkit_and_ime_when_portal_unavailable() {
-        let (ext, prof) = (Path::new(EXT_PATH), Path::new(PROF_PATH));
-        let args = build_direct_args(ISO_APP, vec![], ext, prof, true, PortalTheme::Unavailable, false);
-        assert!(has(&args, "--ui-toolkit=fallback"));
-        assert!(has(&args, "--enable-wayland-ime"));
-        assert!(!has(&args, "--force-dark-mode"));
+        let args = build(ISO_APP, vec![], true, PortalTheme::Unavailable, false);
+        assert!(has(&args, "--ui-toolkit=fallback") && has(&args, "--enable-wayland-ime") && !has(&args, "--force-dark-mode"));
 
-        let args_dark = build_direct_args(ISO_APP, vec![], ext, prof, true, PortalTheme::Dark, false);
-        assert!(has(&args_dark, "--ui-toolkit=fallback"));
-        assert!(has(&args_dark, "--enable-wayland-ime"));
-        assert!(has(&args_dark, "--force-dark-mode"));
+        let args_dark = build(ISO_APP, vec![], true, PortalTheme::Dark, false);
+        assert!(has(&args_dark, "--ui-toolkit=fallback") && has(&args_dark, "--enable-wayland-ime") && has(&args_dark, "--force-dark-mode"));
     }
 
     #[test]

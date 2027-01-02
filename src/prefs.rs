@@ -1,12 +1,13 @@
 use std::borrow::Cow;
 use std::fs;
+use std::io::Write as _;
 use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::json::{
     FieldVisitor, ObjSpan, is_empty_object, is_single_one_array, is_valid_root_object, parse_value,
-    scan_object, skip_bom_and_ws, skip_ws, trim_ascii,
+    scan_object, skip_bom_and_ws, skip_ws,
 };
 
 const DISABLED_EXT_IDS: [&str; 2] = [
@@ -52,41 +53,14 @@ fn is_racy_clean(stamp: FileStamp, now: (i64, i64)) -> bool {
     (stamp.mtime_sec, stamp.mtime_nsec) < (cutoff_sec, now.1)
 }
 
-fn push_u64(buf: &mut Vec<u8>, mut n: u64) {
-    let mut tmp = [0u8; 20];
-    let mut i = tmp.len();
-    loop {
-        i -= 1;
-        tmp[i] = b'0' + (n % 10) as u8;
-        n /= 10;
-        if n == 0 {
-            break;
-        }
-    }
-    buf.extend_from_slice(&tmp[i..]);
-}
-
-fn push_i64(buf: &mut Vec<u8>, n: i64) {
-    if n < 0 {
-        buf.push(b'-');
-    }
-    push_u64(buf, n.unsigned_abs());
-}
-
 fn format_stamp(ls: FileStamp, pref: FileStamp) -> Vec<u8> {
     let mut buf = Vec::with_capacity(96);
-    buf.extend_from_slice(PREFS_STAMP_VERSION.as_bytes());
-    for s in [ls, pref] {
-        buf.push(b' ');
-        push_u64(&mut buf, s.ino);
-        buf.push(b' ');
-        push_u64(&mut buf, s.len);
-        buf.push(b' ');
-        push_i64(&mut buf, s.mtime_sec);
-        buf.push(b' ');
-        push_i64(&mut buf, s.mtime_nsec);
-    }
-    buf.push(b'\n');
+    let _ = writeln!(
+        buf,
+        "{PREFS_STAMP_VERSION} {} {} {} {} {} {} {} {}",
+        ls.ino, ls.len, ls.mtime_sec, ls.mtime_nsec,
+        pref.ino, pref.len, pref.mtime_sec, pref.mtime_nsec,
+    );
     buf
 }
 
@@ -145,17 +119,10 @@ fn has_active_singleton_lock(profile_dir: &Path, local_host: Option<&str>, proc_
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return false,
         Err(_) => return true,
     };
-    let host_buf;
-    let local_host = match local_host {
-        Some(h) => h,
-        None => {
-            host_buf = read_local_hostname();
-            &host_buf
-        }
-    };
+    let local_host = local_host.map_or_else(|| Cow::Owned(read_local_hostname()), Cow::Borrowed);
     if let Some((host, pid_str)) = target.to_str().and_then(|s| s.rsplit_once('-'))
         && !local_host.is_empty()
-        && host == local_host
+        && host == local_host.as_ref()
         && let Ok(pid) = pid_str.parse::<u32>()
         && pid > 0
         && proc_root.is_dir()
@@ -163,7 +130,6 @@ fn has_active_singleton_lock(profile_dir: &Path, local_host: Option<&str>, proc_
         if proc_root.join(pid_str).exists() {
             return true;
         }
-        // Stale SingletonLock left by a dead/killed Helium process: purge so profile healing runs.
         for name in ["SingletonLock", "SingletonCookie", "SingletonSocket"] {
             let _ = fs::remove_file(profile_dir.join(name));
         }
@@ -173,29 +139,17 @@ fn has_active_singleton_lock(profile_dir: &Path, local_host: Option<&str>, proc_
 }
 
 fn patch_json_file(path: &Path, initial: &[u8], patcher: fn(&[u8]) -> PatchOutcome) {
-    match fs::read(path) {
-        Ok(content) => {
-            if let PatchOutcome::Patched(updated) = patcher(&content) {
-                let _ = crate::write_atomic(path, &updated);
-            }
+    if let Ok(content) = fs::read(path) {
+        if let PatchOutcome::Patched(updated) = patcher(&content) {
+            let _ = crate::write_atomic(path, &updated);
         }
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-            if path.parent().is_none_or(|p| fs::create_dir_all(p).is_ok()) {
-                let _ = crate::write_atomic(path, initial);
-            }
-        }
-        Err(_) => {}
+    } else if !path.exists() && path.parent().is_none_or(|p| fs::create_dir_all(p).is_ok()) {
+        let _ = crate::write_atomic(path, initial);
     }
 }
 
-/// Prepares an isolated GeminiLite profile before launching Helium:
-/// - Skips mutations only if `SingletonLock` points to a LIVE process; purges stale dead-PID locks.
-/// - Runs a one-time `.gl-sw-reset-v4` cleanup of `Service Worker` (Database, ScriptCache, CacheStorage),
-///   `Code Cache/js`, and `GPUCache` while leaving `Cookies` untouched, clearing stale MV3 SW registrations.
-/// - Atomically patches `Local State` (`performance_tuning.high_efficiency_mode.state = 0`) and
-///   `Default/Preferences` (`helium.noise.enabled = false`, `profile.cookie_controls_mode = 0`,
-///   `net.network_prediction_options = 0`, `safebrowsing.{enabled,enhanced} = false`,
-///   built-in `uBlock Origin` & `extstore_fixups` disabled).
+/// Prepares an isolated profile (skips if `SingletonLock` PID is live, purges stale locks,
+/// runs one-time `.gl-sw-reset-v4` cache cleanup without touching `Cookies`, patches prefs).
 pub fn prepare_isolated_profile(profile_dir: &Path) {
     prepare_isolated_profile_at(profile_dir, now_unix());
 }
@@ -287,10 +241,6 @@ fn insert_kv(span: ObjSpan, kv: impl Into<Cow<'static, str>>) -> Edit {
     insert_into(span, chunk)
 }
 
-fn is_span_eq(bytes: &[u8], span: Option<(usize, usize)>, expected: &[u8]) -> bool {
-    span.is_some_and(|(s, e)| trim_ascii(&bytes[s..e]) == expected)
-}
-
 fn upsert_depth1(
     edits: &mut Vec<Edit>,
     root_inserts: &mut Vec<Cow<'static, str>>,
@@ -353,17 +303,14 @@ fn patch_preferences_bytes(bytes: &[u8]) -> PatchOutcome {
     }
 
     let exts_clean = scan.disabled.iter().all(|ext| is_ext_clean(bytes, ext.obj, &ext.fields));
-    let cookie_clean =
-        matches!(scan.profile, ObjState::Found(_)) && is_span_eq(bytes, scan.cookie_controls_mode, b"0");
+    let span_eq = |span: Option<(usize, usize)>, exp: &[u8]| span.is_some_and(|(s, e)| bytes[s..e].trim_ascii() == exp);
+    let cookie_clean = matches!(scan.profile, ObjState::Found(_)) && span_eq(scan.cookie_controls_mode, b"0");
     let noise_clean = matches!(scan.helium, ObjState::Found(_))
         && matches!(scan.helium_noise, ObjState::Found(_))
-        && is_span_eq(bytes, scan.helium_noise_enabled, b"false");
-    let net_clean =
-        matches!(scan.net, ObjState::Found(_)) && is_span_eq(bytes, scan.network_prediction_options, b"0");
-    let sb_enabled_clean =
-        matches!(scan.safebrowsing, ObjState::Found(_)) && is_span_eq(bytes, scan.safebrowsing_enabled, b"false");
-    let sb_enhanced_clean =
-        matches!(scan.safebrowsing, ObjState::Found(_)) && is_span_eq(bytes, scan.safebrowsing_enhanced, b"false");
+        && span_eq(scan.helium_noise_enabled, b"false");
+    let net_clean = matches!(scan.net, ObjState::Found(_)) && span_eq(scan.network_prediction_options, b"0");
+    let sb_enabled_clean = matches!(scan.safebrowsing, ObjState::Found(_)) && span_eq(scan.safebrowsing_enabled, b"false");
+    let sb_enhanced_clean = matches!(scan.safebrowsing, ObjState::Found(_)) && span_eq(scan.safebrowsing_enhanced, b"false");
     if exts_clean && cookie_clean && noise_clean && net_clean && sb_enabled_clean && sb_enhanced_clean {
         return PatchOutcome::AlreadyClean;
     }
@@ -374,32 +321,29 @@ fn patch_preferences_bytes(bytes: &[u8]) -> PatchOutcome {
     if !exts_clean {
         let mut missing_entries = Vec::with_capacity(DISABLED_EXT_IDS.len());
         for (id, ext) in DISABLED_EXT_IDS.iter().zip(scan.disabled.iter()) {
-            if let ObjState::Found(obj) = ext.obj {
-                let mut inserts = String::new();
-                for ((key, val), existing) in
-                    [("state", "0"), ("disable_reasons", "[1]"), ("preferences", "{}")]
-                        .into_iter()
-                        .zip(ext.fields)
-                {
-                    if let Some((vs, ve)) = existing {
-                        if trim_ascii(&bytes[vs..ve]) != val.as_bytes() {
-                            edits.push(Edit { start: vs, end: ve, replacement: Cow::Borrowed(val) });
-                        }
-                    } else {
-                        if !obj.empty || !inserts.is_empty() {
-                            inserts.push(',');
-                        }
-                        inserts.push('"');
-                        inserts.push_str(key);
-                        inserts.push_str(r#"":"#);
-                        inserts.push_str(val);
-                    }
-                }
-                if !inserts.is_empty() {
-                    edits.push(insert_into(obj, inserts));
-                }
-            } else {
+            let ObjState::Found(obj) = ext.obj else {
                 missing_entries.push(format!(r#""{id}":{DISABLED_EXT_OBJ}"#));
+                continue;
+            };
+            let mut inserts = String::new();
+            for ((key, val), existing) in
+                [("state", "0"), ("disable_reasons", "[1]"), ("preferences", "{}")]
+                    .into_iter()
+                    .zip(ext.fields)
+            {
+                if let Some((vs, ve)) = existing {
+                    if bytes[vs..ve].trim_ascii() != val.as_bytes() {
+                        edits.push(Edit { start: vs, end: ve, replacement: Cow::Borrowed(val) });
+                    }
+                } else {
+                    if !obj.empty || !inserts.is_empty() {
+                        inserts.push(',');
+                    }
+                    inserts.push_str(&format!(r#""{key}":{val}"#));
+                }
+            }
+            if !inserts.is_empty() {
+                edits.push(insert_into(obj, inserts));
             }
         }
         if !missing_entries.is_empty() {
@@ -499,7 +443,7 @@ fn patch_local_state_bytes(bytes: &[u8]) -> PatchOutcome {
     }
     if matches!(perf, ObjState::Found(_))
         && matches!(high_eff, ObjState::Found(_))
-        && is_span_eq(bytes, state_span, b"0")
+        && state_span.is_some_and(|(s, e)| bytes[s..e].trim_ascii() == b"0")
     {
         return PatchOutcome::AlreadyClean;
     }
@@ -517,7 +461,7 @@ fn patch_local_state_bytes(bytes: &[u8]) -> PatchOutcome {
 
 fn is_ext_clean(bytes: &[u8], obj: ObjState, fields: &[Option<(usize, usize)>; 3]) -> bool {
     matches!(obj, ObjState::Found(_))
-        && fields[0].is_none_or(|(s, e)| trim_ascii(&bytes[s..e]) == b"0")
+        && fields[0].is_none_or(|(s, e)| bytes[s..e].trim_ascii() == b"0")
         && fields[1].is_some_and(|span| is_single_one_array(bytes, span))
         && fields[2].is_none_or(|span| is_empty_object(bytes, span))
 }
@@ -543,80 +487,65 @@ fn scan_root(bytes: &[u8]) -> Option<Scan> {
     if start >= bytes.len() || bytes[start] != b'{' {
         return None;
     }
-    let mut extensions = ObjState::Missing;
-    let mut settings = ObjState::Missing;
+    let (mut extensions, mut settings, mut profile) = (ObjState::Missing, ObjState::Missing, ObjState::Missing);
+    let (mut helium, mut helium_noise, mut net, mut safebrowsing) = (ObjState::Missing, ObjState::Missing, ObjState::Missing, ObjState::Missing);
     let mut disabled = [ExtScan::default(); 2];
-    let mut profile = ObjState::Missing;
-    let mut cookie_controls_mode = None;
-    let mut helium = ObjState::Missing;
-    let mut helium_noise = ObjState::Missing;
-    let mut helium_noise_enabled = None;
-    let mut net = ObjState::Missing;
-    let mut network_prediction_options = None;
-    let mut safebrowsing = ObjState::Missing;
-    let mut safebrowsing_enabled = None;
-    let mut safebrowsing_enhanced = None;
+    let (mut cookie_controls_mode, mut helium_noise_enabled, mut network_prediction_options) = (None, None, None);
+    let (mut safebrowsing_enabled, mut safebrowsing_enhanced) = (None, None);
+
+    let capture_single = |bytes: &[u8], target: &[u8], slot: &mut Option<(usize, usize)>, k: &[u8], vs, d| {
+        let ve = parse_value(bytes, vs, d)?;
+        if k == target { *slot = Some((vs, ve)); }
+        Some(ve)
+    };
 
     let root = scan_object(bytes, start, 0, &mut |key, vs, d| match key {
         b"extensions" => {
             settings = ObjState::Missing;
             disabled = [ExtScan::default(); 2];
             scan_child_obj(bytes, vs, d, &mut extensions, &mut |k, vs, d| {
-                if k == b"settings" {
-                    disabled = [ExtScan::default(); 2];
-                    scan_child_obj(bytes, vs, d, &mut settings, &mut |k, vs, d| {
-                        if let Some(idx) = DISABLED_EXT_IDS.iter().position(|id| k == id.as_bytes()) {
-                            let ext = &mut disabled[idx];
-                            *ext = ExtScan::default();
-                            scan_child_obj(bytes, vs, d, &mut ext.obj, &mut |k, vs, d| {
-                                let ve = parse_value(bytes, vs, d)?;
-                                match k {
-                                    b"state" => ext.fields[0] = Some((vs, ve)),
-                                    b"disable_reasons" => ext.fields[1] = Some((vs, ve)),
-                                    b"preferences" => ext.fields[2] = Some((vs, ve)),
-                                    _ => {}
-                                }
-                                Some(ve)
-                            })
-                        } else {
-                            parse_value(bytes, vs, d)
+                if k != b"settings" { return parse_value(bytes, vs, d); }
+                disabled = [ExtScan::default(); 2];
+                scan_child_obj(bytes, vs, d, &mut settings, &mut |k, vs, d| {
+                    let Some(idx) = DISABLED_EXT_IDS.iter().position(|id| k == id.as_bytes()) else {
+                        return parse_value(bytes, vs, d);
+                    };
+                    let ext = &mut disabled[idx];
+                    *ext = ExtScan::default();
+                    scan_child_obj(bytes, vs, d, &mut ext.obj, &mut |k, vs, d| {
+                        let ve = parse_value(bytes, vs, d)?;
+                        match k {
+                            b"state" => ext.fields[0] = Some((vs, ve)),
+                            b"disable_reasons" => ext.fields[1] = Some((vs, ve)),
+                            b"preferences" => ext.fields[2] = Some((vs, ve)),
+                            _ => {}
                         }
+                        Some(ve)
                     })
-                } else {
-                    parse_value(bytes, vs, d)
-                }
+                })
             })
         }
         b"profile" => {
             cookie_controls_mode = None;
             scan_child_obj(bytes, vs, d, &mut profile, &mut |k, vs, d| {
-                let ve = parse_value(bytes, vs, d)?;
-                if k == b"cookie_controls_mode" { cookie_controls_mode = Some((vs, ve)); }
-                Some(ve)
+                capture_single(bytes, b"cookie_controls_mode", &mut cookie_controls_mode, k, vs, d)
             })
         }
         b"helium" => {
             helium_noise = ObjState::Missing;
             helium_noise_enabled = None;
             scan_child_obj(bytes, vs, d, &mut helium, &mut |k, vs, d| {
-                if k == b"noise" {
-                    helium_noise_enabled = None;
-                    scan_child_obj(bytes, vs, d, &mut helium_noise, &mut |k, vs, d| {
-                        let ve = parse_value(bytes, vs, d)?;
-                        if k == b"enabled" { helium_noise_enabled = Some((vs, ve)); }
-                        Some(ve)
-                    })
-                } else {
-                    parse_value(bytes, vs, d)
-                }
+                if k != b"noise" { return parse_value(bytes, vs, d); }
+                helium_noise_enabled = None;
+                scan_child_obj(bytes, vs, d, &mut helium_noise, &mut |k, vs, d| {
+                    capture_single(bytes, b"enabled", &mut helium_noise_enabled, k, vs, d)
+                })
             })
         }
         b"net" => {
             network_prediction_options = None;
             scan_child_obj(bytes, vs, d, &mut net, &mut |k, vs, d| {
-                let ve = parse_value(bytes, vs, d)?;
-                if k == b"network_prediction_options" { network_prediction_options = Some((vs, ve)); }
-                Some(ve)
+                capture_single(bytes, b"network_prediction_options", &mut network_prediction_options, k, vs, d)
             })
         }
         b"safebrowsing" => {

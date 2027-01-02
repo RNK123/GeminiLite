@@ -5,36 +5,27 @@
   const NAV_ROOT_TAGS = new Set(["BARD-SIDENAV", "SIDE-NAVIGATION-V2", "MAT-SIDENAV", "NAV"]);
   const HEADER_TAGS = new Set(["HEADER", "TOP-BAR-ACTIONS"]);
   const ALWAYS_HIDE_NAV_TAGS = new Set([
-    "MY-STUFF-SIDE-NAV-ENTRY-BUTTON",
-    "BOT-LIST-SIDE-NAV-ENTRY-BUTTON",
-    "GEMS-LIST-SIDE-NAV-ENTRY",
-    "SIDE-NAV-ACTIVITY-BUTTON",
-    "G1-DYNAMIC-UPSELL-BUTTON",
-    "M10N-BUTTON",
-    "REFERRAL-BUTTON",
-    "DESKTOP-GET-APP-BUTTON"
+    "MY-STUFF-SIDE-NAV-ENTRY-BUTTON", "BOT-LIST-SIDE-NAV-ENTRY-BUTTON",
+    "GEMS-LIST-SIDE-NAV-ENTRY", "SIDE-NAV-ACTIVITY-BUTTON",
+    "G1-DYNAMIC-UPSELL-BUTTON", "M10N-BUTTON", "REFERRAL-BUTTON", "DESKTOP-GET-APP-BUTTON"
   ]);
-  const SHARED_NAV_TAGS = [
-    ...ALWAYS_HIDE_NAV_TAGS,
-    "GEM-NAV-LIST-ITEM",
-    "SIDE-NAV-ACTION-BUTTON",
-    "SIDE-NAV-ENTRY-BUTTON"
-  ];
+  const SHARED_NAV_TAGS = [...ALWAYS_HIDE_NAV_TAGS, "GEM-NAV-LIST-ITEM", "SIDE-NAV-ACTION-BUTTON", "SIDE-NAV-ENTRY-BUTTON"];
   const NAV_ROW_TAGS = new Set([...SHARED_NAV_TAGS, "MAT-LIST-ITEM", "LI"]);
   const NAV_ITEM_TAGS = new Set([...SHARED_NAV_TAGS, "A", "BUTTON", "GEM-BUTTON", "GEM-ICON-BUTTON"]);
+  const SKIP_LABEL_TAGS = new Set(["MAT-ICON", "GEM-ICON", "SVG", "STYLE", "SCRIPT"]);
   const SKIP_SUBTREE_TAGS = new Set([
     "CONVERSATIONS-LIST", "MESSAGE-CONTENT", "MODEL-RESPONSE", "USER-QUERY",
     "RESPONSE-CONTAINER", "MARKDOWN", "CODE-BLOCK", "XAP-CODE-EDITOR", "PRE",
     "RICH-TEXTAREA", "MODEL-THOUGHTS", "THINKING-CARD", "STRUCTURED-CONTENT-CONTAINER",
     "USER-QUERY-CONTENT", "RESPONSE-ELEMENT", "MESSAGE-ACTIONS", "TABLE-BLOCK",
     "BARD-AVATAR", "LOTTIE-ANIMATION", "GENERATED-IMAGE", "GENERATED-VIDEO", "SINGLE-IMAGE",
-    "MATH", "CANVAS", "AUDIO", "VIDEO", "IFRAME",
-    "HEAD", "NOSCRIPT", "TEMPLATE", "TITLE", "BASE",
-    "SCRIPT", "STYLE", "SVG", "LINK", "META"
+    "MATH", "CANVAS", "AUDIO", "VIDEO", "IFRAME", "HEAD", "NOSCRIPT", "TEMPLATE",
+    "TITLE", "BASE", "SCRIPT", "STYLE", "SVG", "LINK", "META"
   ]);
   const INPUT_TAGS = new Set(["INPUT-AREA-V2", "INPUT-CONTAINER"]);
   const LOCATION_TAGS = new Set(["LOCATION-FOOTER", "SIDE-NAV-LOCATION-FOOTER"]);
   const UPSELL_TAGS = new Set(["UPSELL-BUTTON", "G1-DYNAMIC-UPSELL-BUTTON", "M10N-BUTTON", "REFERRAL-BUTTON"]);
+  const MENU_ITEM_HOST_TAGS = new Set(["LI", "GEM-MENU-ITEM", "KEYBOARD-SHORTCUTS-SETTINGS-MENU-ITEM", "MAT-LIST-ITEM"]);
 
   const ICON_CLASSES = ["mat-icon", "google-symbols", "material-icons", "material-symbols-outlined"];
   const RIPPLE_CLASSES = [
@@ -42,10 +33,8 @@
     "mdc-button__ripple", "mdc-icon-button__ripple", "mat-mdc-focus-indicator", "mat-mdc-button-touch-target"
   ];
   const GET_APP_CLASSES = [
-    "mavatar-signed-in-get-app-button-container",
-    "mavatar-get-app-button",
-    "mavatar-get-app-icon-button",
-    "mavatar-download-button"
+    "mavatar-signed-in-get-app-button-container", "mavatar-get-app-button",
+    "mavatar-get-app-icon-button", "mavatar-download-button"
   ];
 
   const NAV_ROOT_SEL = 'bard-sidenav, side-navigation-v2, mat-sidenav, nav, [role="navigation"]';
@@ -65,8 +54,7 @@
     "side-nav-sparkle-button", "project-item-button-gem", "personal-context-button",
     "mobile-personal-context-button", "projects-side-nav-entry-button",
     "desktop-usage-metrics-button", "mobile-usage-metrics-button", "desktop-theme-menu-button",
-    "desktop-manage-subscription-button", "mobile-manage-subscription-button",
-    "mobile-open-settings"
+    "desktop-manage-subscription-button", "mobile-manage-subscription-button", "mobile-open-settings"
   ]);
   const HIDE_LABELS = new Set([
     "étudiants", "students", "images", "vidéos", "videos", "bibliothèque", "library",
@@ -75,8 +63,7 @@
     "code", "coder", "aide", "help", "envoyer des commentaires", "send feedback",
     "mises à jour", "updates", "pour les entreprises", "for business",
     "à propos de gemini", "about gemini", "abonnements", "subscriptions",
-    "télécharger l'appli", "télécharger l’appli", "télécharger l'application", "télécharger l’application",
-    "télécharger l'appli gemini", "télécharger l’appli gemini", "appli gemini",
+    "télécharger l'appli", "télécharger l'application", "télécharger l'appli gemini", "appli gemini",
     "get app", "get the app", "download app", "download the app",
     "download gemini app", "get gemini app", "gemini app"
   ]);
@@ -110,8 +97,7 @@
     /(?:^|[^\p{L}\p{N}_])(étudiants|students|bibliothèque|library|mes contenus|my stuff|labs|personnaliser|personalize|customize|gems|activité|activity|vidéos|videos|images|envoyer des commentaires|send feedback|pour les entreprises|for business|à propos de gemini|about gemini|télécharger l['’]appli(?:cation)?|appli gemini|get (?:the )?(?:gemini )?app|download (?:the )?(?:gemini )?app)(?=$|[^\p{L}\p{N}_])/iu;
   const HIDE_TESTID_RE =
     /activity|my-stuff|mystuff|library|student|labs|personalize|customize|gems|bot-list|upsell|upgrade|promo|media-library|explore-gems|images-side-nav|videos-side-nav|learn-side-nav|your-day-side-nav|agent-all-tasks-side-nav|agent-schedules-side-nav|overflow-side-nav-entry-button|overflow-popover-menu|try-bard-advanced-button|personal-intelligence-button|help-and-support|send-feedback|gemini-enterprise|gemini-developer|side-nav-sparkle-badge|import-hub-settings|notebook-lm|get-app|download-app|open-gemini-app|open-about-gemini|open-for-business|open-subscriptions|tool-upgrade-banner/i;
-  const HIDE_HREF_RE =
-    /\/(mystuff|library|students|labs|images|videos|personalize|gems|code|customize|business|learning)(\/|$|\?)/i;
+  const HIDE_HREF_RE = /\/(mystuff|library|students|labs|images|videos|personalize|gems|code|customize|business|learning)(\/|$|\?)/i;
   const LOCATION_BTN_RE = /mettre à jour la position|update location/i;
   const LOCATION_STOP_RE = /paramètres|settings|nouvelle|new chat/i;
   const DISCLAIMER_TEXT_RE =
@@ -123,12 +109,11 @@
   ];
   const SPINE_OBS_OPTS = { childList: true, attributes: true, attributeFilter: ATTR_FILTER };
   const SUBTREE_OBS_OPTS = { childList: true, subtree: true, attributes: true, attributeFilter: ATTR_FILTER };
-
   const ICON_NONE = 0, ICON_HIDE = 1, ICON_PROTECT = 2;
 
-  const hasClass = (el, cls) => !!(el.classList && el.classList.contains(cls));
+  const hasClass = (el, cls) => !!el.classList?.contains(cls);
   const hasAnyClass = (cl, list) => {
-    if (!cl || cl.length === 0) return false;
+    if (!cl?.length) return false;
     for (let i = 0; i < list.length; i++) if (cl.contains(list[i])) return true;
     return false;
   };
@@ -137,44 +122,28 @@
   const isNavRoot = (el) => NAV_ROOT_TAGS.has(el.tagName) || el.getAttribute("role") === "navigation";
   const isHeaderEl = (el) => HEADER_TAGS.has(el.tagName) || el.getAttribute("role") === "banner";
   const isNavItem = (el) =>
-    NAV_ITEM_TAGS.has(el.tagName) ||
-    el.getAttribute("role") === "button" ||
-    hasClass(el, "mat-mdc-list-item") ||
-    (el.tagName === "MAT-LIST-ITEM" && el.childElementCount === 0);
+    NAV_ITEM_TAGS.has(el.tagName) || el.getAttribute("role") === "button" ||
+    hasClass(el, "mat-mdc-list-item") || (el.tagName === "MAT-LIST-ITEM" && el.childElementCount === 0);
   const isNavRow = (el) =>
-    NAV_ROW_TAGS.has(el.tagName) ||
-    hasClass(el, "side-nav-entry-container") ||
-    hasClass(el, "mavatar-signed-in-get-app-button-container");
+    NAV_ROW_TAGS.has(el.tagName) || hasClass(el, "side-nav-entry-container") || hasClass(el, "mavatar-signed-in-get-app-button-container");
   const isMenuPanel = (el) =>
-    el.tagName === "GEM-MENU" ||
-    el.tagName === "MAT-BOTTOM-SHEET-CONTAINER" ||
-    el.getAttribute("role") === "menu" ||
-    hasClass(el, "mat-mdc-menu-panel") ||
-    hasClass(el, "mobile-settings-and-help-menu");
+    el.tagName === "GEM-MENU" || el.tagName === "MAT-BOTTOM-SHEET-CONTAINER" || el.getAttribute("role") === "menu" ||
+    hasClass(el, "mat-mdc-menu-panel") || hasClass(el, "mobile-settings-and-help-menu");
   const isSubmenuBoundary = (el) =>
     isMenuPanel(el) || hasClass(el, "submenu-container") || hasClass(el, "mobile-submenu-container");
 
-  function isChatScroller(el, tag, cl) {
-    if (tag !== "INFINITE-SCROLLER") return false;
-    if (el.id === "chat-history" || (cl && cl.contains("chat-history"))) return true;
-    const p = el.parentElement;
-    return !!(p && p.tagName === "CHAT-WINDOW-CONTENT");
-  }
+  const isChatScroller = (el, tag, cl) =>
+    tag === "INFINITE-SCROLLER" && (el.id === "chat-history" || !!cl?.contains("chat-history") || el.parentElement?.tagName === "CHAT-WINDOW-CONTENT");
 
   function isSkipNode(el) {
     const tag = el.tagName;
     if (SKIP_SUBTREE_TAGS.has(tag)) return true;
     const cl = el.classList;
     if (
-      cl &&
-      cl.length > 0 &&
-      (cl.contains("conversation-container") ||
-        cl.contains("conversations-container") ||
-        cl.contains("conversation-turn") ||
-        cl.contains("katex"))
-    ) {
-      return true;
-    }
+      cl && cl.length > 0 &&
+      (cl.contains("conversation-container") || cl.contains("conversations-container") ||
+        cl.contains("conversation-turn") || cl.contains("katex"))
+    ) return true;
     if (isChatScroller(el, tag, cl) || el.getAttribute("contenteditable") === "true") return true;
     const tid = el.getAttribute("data-test-id");
     return tid === "all-conversations" || tid === "conversation";
@@ -183,24 +152,15 @@
   function isOverlayNoise(el) {
     const tag = el.tagName;
     if (
-      tag === "MAT-TOOLTIP-COMPONENT" ||
-      tag === "MAT-SNACK-BAR-CONTAINER" ||
-      tag === "SNACK-BAR-CONTAINER" ||
-      tag === "CDK-LIVE-ANNOUNCER-ELEMENT" ||
-      isRippleOrDecor(el)
-    ) {
-      return true;
-    }
+      tag === "MAT-TOOLTIP-COMPONENT" || tag === "MAT-SNACK-BAR-CONTAINER" ||
+      tag === "SNACK-BAR-CONTAINER" || tag === "CDK-LIVE-ANNOUNCER-ELEMENT" || isRippleOrDecor(el)
+    ) return true;
     const cl = el.classList;
     if (!cl || cl.length === 0) return false;
     if (
-      cl.contains("cdk-overlay-backdrop") ||
-      cl.contains("mat-mdc-tooltip") ||
-      cl.contains("cdk-visually-hidden") ||
-      cl.contains("cdk-live-announcer-element")
-    ) {
-      return true;
-    }
+      cl.contains("cdk-overlay-backdrop") || cl.contains("mat-mdc-tooltip") ||
+      cl.contains("cdk-visually-hidden") || cl.contains("cdk-live-announcer-element")
+    ) return true;
     if (cl.contains("cdk-overlay-pane")) {
       const fc = el.firstElementChild;
       return !!(fc && !fc.nextElementSibling && fc.tagName === "MAT-TOOLTIP-COMPONENT");
@@ -209,18 +169,15 @@
   }
 
   function findGoogleAppsHost(btn) {
-    if (!btn || btn.nodeType !== 1) return btn;
-    if (btn.closest) {
-      const gbwa = btn.closest("#gbwa");
-      if (gbwa && (!gbwa.querySelector || !gbwa.querySelector(ACCOUNT_GUARD_SEL))) return gbwa;
-    }
+    if (btn?.nodeType !== 1) return btn;
+    const gbwa = btn.closest?.("#gbwa");
+    if (gbwa && !gbwa.querySelector?.(ACCOUNT_GUARD_SEL)) return gbwa;
     let candidate = btn;
     for (let d = 0; d < 6; d++) {
       const p = candidate.parentElement;
-      if (!p || p.nodeType !== 1) return btn;
-      if (p.querySelector && p.querySelector(ACCOUNT_WIDGET_SEL)) {
-        if (candidate !== btn && candidate.querySelector && candidate.querySelector(ACCOUNT_GUARD_SEL)) return btn;
-        return candidate;
+      if (p?.nodeType !== 1) return btn;
+      if (p.querySelector?.(ACCOUNT_WIDGET_SEL)) {
+        return candidate !== btn && candidate.querySelector?.(ACCOUNT_GUARD_SEL) ? btn : candidate;
       }
       if (p.tagName !== "DIV" || isHeaderEl(p)) return btn;
       candidate = p;
@@ -229,7 +186,7 @@
   }
 
   function findUpsellHost(btn) {
-    for (let cur = btn, d = 0; cur && cur.nodeType === 1 && d < 5; cur = cur.parentElement, d++) {
+    for (let cur = btn, d = 0; cur?.nodeType === 1 && d < 5; cur = cur.parentElement, d++) {
       if (UPSELL_TAGS.has(cur.tagName)) return cur;
     }
     return btn;
@@ -242,7 +199,6 @@
     const tid = el.getAttribute("data-test-id");
     return !!(tid && tid.toLowerCase().indexOf("disclaimer") !== -1);
   }
-
   function isLocationNode(el) {
     if (LOCATION_TAGS.has(el.tagName) || hasClass(el, "location-footer")) return true;
     const tid = el.getAttribute("data-test-id");
@@ -250,21 +206,15 @@
   }
 
   const hashInt = (h, v) => (((h << 5) - h + v) | 0);
-
   function hashText(h, v) {
     const n = v.length;
-    h = ((h << 5) - h + n) | 0;
+    h = hashInt(h, n);
     if (n <= 64) {
-      for (let i = 0; i < n; i++) h = ((h << 5) - h + v.charCodeAt(i)) | 0;
+      for (let i = 0; i < n; i++) h = hashInt(h, v.charCodeAt(i));
       return h;
     }
-    h = ((h << 5) - h + v.charCodeAt(0)) | 0;
-    h = ((h << 5) - h + v.charCodeAt(n >> 2)) | 0;
-    h = ((h << 5) - h + v.charCodeAt(n >> 1)) | 0;
-    h = ((h << 5) - h + v.charCodeAt((n * 3) >> 2)) | 0;
-    return ((h << 5) - h + v.charCodeAt(n - 1)) | 0;
+    return hashInt(hashInt(hashInt(hashInt(hashInt(h, v.charCodeAt(0)), v.charCodeAt(n >> 2)), v.charCodeAt(n >> 1)), v.charCodeAt((n * 3) >> 2)), v.charCodeAt(n - 1));
   }
-
   const hashStr = (h, s) => (s ? hashText(hashInt(h, 31), s) : hashInt(h, 31));
 
   let sigH = 0, sigLen = 0, sigNodes = 0;
@@ -278,7 +228,6 @@
       }
     }
   }
-
   function fastTextSig(el) {
     const first = el.firstChild;
     if (!first) return 0;
@@ -295,29 +244,22 @@
   function walkShortText(node) {
     for (let c = node.firstChild; c; c = c.nextSibling) {
       if (c.nodeType === 3) {
-        const v = c.nodeValue;
-        if (v) {
-          shortOut += v;
-          if (shortOut.length > shortMax) return false;
-        }
+        if (c.nodeValue && (shortOut += c.nodeValue).length > shortMax) return false;
       } else if (c.nodeType === 1 && (++shortNodes > 64 || !walkShortText(c))) {
         return false;
       }
     }
     return true;
   }
-
   function getShortText(el, maxLen) {
     const first = el.firstChild;
     if (!first) return "";
     if (first.nodeType === 3 && !first.nextSibling) {
       const v = first.nodeValue;
-      if (!v) return "";
-      return v.length > maxLen ? null : v.trim();
+      return !v ? "" : v.length > maxLen ? null : v.trim();
     }
     shortOut = ""; shortNodes = 0; shortMax = maxLen;
-    const ok = walkShortText(el);
-    const res = ok ? shortOut.trim() : null;
+    const res = walkShortText(el) ? shortOut.trim() : null;
     shortOut = "";
     return res;
   }
@@ -326,29 +268,22 @@
   const normalizeLabel = (s) => {
     const t = s.trim();
     if (!t) return "";
-    return (WS_COLLAPSE_RE.test(t) ? t.replace(/\s+/g, " ") : t).toLowerCase();
+    let r = WS_COLLAPSE_RE.test(t) ? t.replace(/\s+/g, " ") : t;
+    if (r.indexOf("\u2019") !== -1) r = r.replace(/\u2019/g, "'");
+    return r.toLowerCase();
   };
 
   let labelOut = "", labelRoot = null;
+  const skipLabelEl = (el) => SKIP_LABEL_TAGS.has(el.tagName) || el.getAttribute("aria-hidden") === "true" || isIconClass(el.classList);
   function walkCleanLabel(node) {
     if (node.nodeType === 3) { labelOut += node.nodeValue; return; }
-    if (node.nodeType !== 1) return;
-    const tag = node.tagName;
-    if (tag === "MAT-ICON" || tag === "GEM-ICON" || tag === "SVG" || tag === "STYLE" || tag === "SCRIPT") return;
-    if (node !== labelRoot && isSubmenuBoundary(node)) return;
-    if (node.getAttribute("aria-hidden") === "true" || isIconClass(node.classList)) return;
+    if (node.nodeType !== 1 || (node !== labelRoot && isSubmenuBoundary(node)) || skipLabelEl(node)) return;
     for (let c = node.firstChild; c; c = c.nextSibling) walkCleanLabel(c);
   }
-
   function getCleanLabel(el) {
     const first = el.firstChild;
     if (!first) return "";
-    if (first.nodeType === 3 && !first.nextSibling) {
-      const tag = el.tagName;
-      if (tag === "MAT-ICON" || tag === "GEM-ICON" || tag === "SVG" || tag === "STYLE" || tag === "SCRIPT") return "";
-      if (el.getAttribute("aria-hidden") === "true" || isIconClass(el.classList)) return "";
-      return normalizeLabel(first.nodeValue);
-    }
+    if (first.nodeType === 3 && !first.nextSibling) return skipLabelEl(el) ? "" : normalizeLabel(first.nodeValue);
     labelOut = ""; labelRoot = el;
     walkCleanLabel(el);
     const res = normalizeLabel(labelOut);
@@ -403,21 +338,16 @@
   }
 
   function appendMetaAttrs(t, parts) {
-    const a = t.getAttribute("aria-label");
-    if (a) parts.push(a);
-    const m = t.getAttribute("mattooltip");
-    if (m) parts.push(m);
-    const ti = t.getAttribute("title");
-    if (ti) parts.push(ti);
+    const a = t.getAttribute("aria-label"); if (a) parts.push(a);
+    const m = t.getAttribute("mattooltip"); if (m) parts.push(m);
+    const ti = t.getAttribute("title"); if (ti) parts.push(ti);
   }
-
   const readHrefAttr = (t) =>
     t.getAttribute("href") || t.getAttribute("routerlink") || t.getAttribute("ng-reflect-router-link") || "";
 
   const metaParts = [];
   const rowInfo = { iconState: ICON_NONE, meta: "", href: "" };
 
-  // Single-pass DFS gathering icon classification, meta attributes, and href for a nav row.
   function inspectRow(el, row, elAria, elTip, elTitle, elHref, ancestorHref) {
     metaParts.length = 0;
     if (elAria) metaParts.push(elAria);
@@ -432,11 +362,7 @@
 
     if (row.childElementCount > 0) {
       walkDescendants(row, 64, (cur) => {
-        const fi =
-          cur.getAttribute("fonticon") ||
-          cur.getAttribute("data-mat-icon-name") ||
-          cur.getAttribute("svgicon") ||
-          cur.getAttribute("icon");
+        const fi = cur.getAttribute("fonticon") || cur.getAttribute("data-mat-icon-name") || cur.getAttribute("svgicon") || cur.getAttribute("icon");
         if (cur.tagName === "GEM-ICON" || cur.tagName === "MAT-ICON" || fi || isIconClass(cur.classList)) {
           const r1 = fi || cur.getAttribute("name");
           if (r1) {
@@ -463,19 +389,13 @@
     }
 
     rowInfo.iconState = iconState;
-    if (iconState === ICON_PROTECT) {
-      rowInfo.meta = "";
-      rowInfo.href = "";
-      return rowInfo;
-    }
-    const finalHref = href || ancestorHref || "";
+    if (iconState === ICON_PROTECT) { rowInfo.meta = ""; rowInfo.href = ""; return rowInfo; }
     rowInfo.meta = metaParts.length > 0 ? metaParts.join(" ").trim().toLowerCase() : "";
-    rowInfo.href = finalHref ? finalHref.toLowerCase() : "";
+    rowInfo.href = (href || ancestorHref || "").toLowerCase();
     return rowInfo;
   }
 
-  const isZoneSubtreeRoot = (el) =>
-    isNavRoot(el) || isHeaderEl(el) || hasClass(el, "cdk-overlay-container") || isMenuPanel(el);
+  const isZoneSubtreeRoot = (el) => isNavRoot(el) || isHeaderEl(el) || hasClass(el, "cdk-overlay-container") || isMenuPanel(el);
   const isSpineStopNode = (el) => isSkipNode(el) || el.tagName === "INPUT-AREA-V2";
 
   function isOwnedByPanel(node, panel) {
@@ -487,21 +407,16 @@
 
   function findMenuItemHost(item, panel) {
     let fallback = item;
-    for (let cur = item; cur && cur.nodeType === 1 && cur !== panel; cur = cur.parentElement) {
+    for (let cur = item; cur?.nodeType === 1 && cur !== panel; cur = cur.parentElement) {
       if (cur !== item && isSubmenuBoundary(cur)) break;
-      const tag = cur.tagName;
-      if (tag === "LI" || tag === "GEM-MENU-ITEM" || tag === "KEYBOARD-SHORTCUTS-SETTINGS-MENU-ITEM" || tag === "MAT-LIST-ITEM") return cur;
+      if (MENU_ITEM_HOST_TAGS.has(cur.tagName)) return cur;
       if (cur.getAttribute("role") === "menuitem" || hasClass(cur, "mat-mdc-menu-item") || hasClass(cur, "mat-mdc-list-item")) fallback = cur;
     }
     return fallback;
   }
 
-  function isProtectedMenuItem(item, host) {
-    const t1 = item.getAttribute("data-test-id");
-    if (t1 && PROTECT_TESTIDS.has(t1)) return true;
-    const t2 = host !== item ? host.getAttribute("data-test-id") : null;
-    return !!(t2 && PROTECT_TESTIDS.has(t2));
-  }
+  const isProtectedMenuItem = (item, host) =>
+    PROTECT_TESTIDS.has(item.getAttribute("data-test-id")) || (host !== item && PROTECT_TESTIDS.has(host.getAttribute("data-test-id")));
 
   function hasDirectInputChild(el) {
     for (let c = el.firstElementChild; c; c = c.nextElementSibling) {
@@ -511,65 +426,16 @@
   }
 
   globalThis.__glCleanRules = Object.freeze({
-    ALWAYS_HIDE_NAV_TAGS,
-    INPUT_TAGS,
-    GET_APP_CLASSES,
-    NAV_ROOT_SEL,
-    HEADER_SEL,
-    MENU_PANEL_SEL,
-    MENU_ITEM_SEL,
-    DISCLAIMER_SEL,
-    DISCLAIMER_OR_INPUT_SEL,
-    GOOGLE_APPS_RE,
-    GOOGLE_ACCOUNT_RE,
-    PROTECT_TESTIDS,
-    HIDE_LABELS,
-    HIDE_NON_SETTINGS_MENU_LABELS,
-    CONV_HREF_RE,
-    HEADER_UPSELL_RE,
-    SETTINGS_SIGNATURE_RE,
-    SETTINGS_KEEP_RE,
-    PROTECT_LABEL_RE,
-    HIDE_META_RE,
-    HIDE_TESTID_RE,
-    HIDE_HREF_RE,
-    LOCATION_BTN_RE,
-    LOCATION_STOP_RE,
-    DISCLAIMER_TEXT_RE,
-    SPINE_OBS_OPTS,
-    SUBTREE_OBS_OPTS,
-    ICON_HIDE,
-    ICON_PROTECT,
-    hasClass,
-    hasAnyClass,
-    isIconClass,
-    isRippleOrDecor,
-    isNavRoot,
-    isHeaderEl,
-    isNavItem,
-    isNavRow,
-    isMenuPanel,
-    isSubmenuBoundary,
-    isZoneSubtreeRoot,
-    isSpineStopNode,
-    isOwnedByPanel,
-    findMenuItemHost,
-    isProtectedMenuItem,
-    hasDirectInputChild,
-    isSkipNode,
-    isOverlayNoise,
-    findGoogleAppsHost,
-    findUpsellHost,
-    isDisclaimerNode,
-    isLocationNode,
-    hashInt,
-    hashText,
-    hashStr,
-    fastTextSig,
-    getShortText,
-    getCleanLabel,
-    topLevelNodes,
-    inspectRow,
-    readHrefAttr
+    ALWAYS_HIDE_NAV_TAGS, INPUT_TAGS, GET_APP_CLASSES,
+    NAV_ROOT_SEL, HEADER_SEL, MENU_PANEL_SEL, MENU_ITEM_SEL, DISCLAIMER_SEL, DISCLAIMER_OR_INPUT_SEL,
+    GOOGLE_APPS_RE, GOOGLE_ACCOUNT_RE, PROTECT_TESTIDS, HIDE_LABELS, HIDE_NON_SETTINGS_MENU_LABELS,
+    CONV_HREF_RE, HEADER_UPSELL_RE, SETTINGS_SIGNATURE_RE, SETTINGS_KEEP_RE, PROTECT_LABEL_RE,
+    HIDE_META_RE, HIDE_TESTID_RE, HIDE_HREF_RE, LOCATION_BTN_RE, LOCATION_STOP_RE, DISCLAIMER_TEXT_RE,
+    SPINE_OBS_OPTS, SUBTREE_OBS_OPTS, ICON_HIDE, ICON_PROTECT,
+    hasClass, hasAnyClass, isIconClass, isRippleOrDecor, isNavRoot, isHeaderEl, isNavItem, isNavRow,
+    isMenuPanel, isZoneSubtreeRoot, isSpineStopNode, isOwnedByPanel, findMenuItemHost, isProtectedMenuItem,
+    hasDirectInputChild, isSkipNode, isOverlayNoise, findGoogleAppsHost, findUpsellHost,
+    isDisclaimerNode, isLocationNode, hashInt, hashStr, fastTextSig, getShortText, getCleanLabel,
+    topLevelNodes, inspectRow, readHrefAttr
   });
 })();
