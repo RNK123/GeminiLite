@@ -1,6 +1,6 @@
 [package]
 name = "gemini-lite"
-version = "3.3.0"
+version = "3.3.1"
 edition = "2024"
 license = "MIT"
 description = "Lightweight zero-dependency Rust launcher for Google Gemini with Helium on Linux/KDE Plasma 6 Wayland"
