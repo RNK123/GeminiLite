@@ -12,11 +12,9 @@ const EXT_DIR = path.join(ROOT_DIR, "extension");
 const readExt = (name) => fs.readFileSync(path.join(EXT_DIR, name), "utf8");
 const readRoot = (name) => fs.readFileSync(path.join(ROOT_DIR, name), "utf8");
 
-let passed = 0;
+const testQueue = [];
 function test(name, fn) {
-  fn();
-  passed++;
-  console.log(`  ok  ${name}`);
+  testQueue.push({ name, fn });
 }
 
 console.log("Running GeminiLite extension test suite...");
@@ -1245,7 +1243,7 @@ test("perf.js: leaves window.open native so background.js handles popups without
 // ============================================================================
 // 15. background.js: native messaging, dedup & Gemini child-tab fallback
 // ============================================================================
-test("background.js: routes messages & Gemini child tabs to native host with dedup", () => {
+test("background.js: routes messages & Gemini child tabs to native host with dedup", async () => {
   const listeners = { onMessage: [], onCreated: [], onUpdated: [], onRemoved: [] };
   const nativeCalls = [];
   const removedTabs = [];
@@ -1335,6 +1333,7 @@ test("background.js: routes messages & Gemini child tabs to native host with ded
   assert.strictEqual(listeners.onUpdated.length, 1);
   assert.strictEqual(listeners.onRemoved.length, 1);
   listeners.onUpdated[0](101, { url: "https://developer.mozilla.org/" }, { id: 101 });
+  await Promise.resolve();
   assert.strictEqual(nativeCalls.length, 2);
   assert.strictEqual(nativeCalls[1].payload.url, "https://developer.mozilla.org/");
   assert.deepStrictEqual(removedTabs, [101]);
@@ -1380,6 +1379,128 @@ test("background.js: routes messages & Gemini child tabs to native host with ded
     () => {}
   );
   assert.strictEqual(nativeCalls.length, beforeCapCalls + 71, "oldest URL past 64-entry cap must be evicted");
+});
+
+test("background.js: standalone browser fallback opens tab & preserves child tabs when native host is absent", async () => {
+  const listeners = { onMessage: [], onCreated: [], onUpdated: [], onRemoved: [] };
+  const nativeCalls = [];
+  const createdTabs = [];
+  const removedTabs = [];
+  let tabsGetCalls = 0;
+  let nowMs = 1000;
+
+  class FakeDate {
+    static now() { return nowMs; }
+  }
+
+  vm.runInNewContext(readExt("background.js"), {
+    URL,
+    Date: FakeDate,
+    setTimeout: () => 0,
+    clearTimeout: () => {},
+    chrome: {
+      runtime: {
+        lastError: null,
+        sendNativeMessage: (host, payload) => {
+          nativeCalls.push({ host, payload });
+          return Promise.reject(new Error("Specified native messaging host not found."));
+        },
+        onMessage: { addListener: (fn) => listeners.onMessage.push(fn) }
+      },
+      tabs: {
+        get: (id, cb) => {
+          tabsGetCalls++;
+          if (cb) cb({ id, url: "https://gemini.google.com/app" });
+        },
+        create: (props) => {
+          createdTabs.push({ url: props.url, active: props.active, openerTabId: props.openerTabId });
+          return Promise.resolve({ id: 500 + createdTabs.length });
+        },
+        remove: (id) => {
+          removedTabs.push(id);
+          return Promise.resolve();
+        },
+        onCreated: { addListener: (fn) => listeners.onCreated.push(fn) },
+        onUpdated: { addListener: (fn) => listeners.onUpdated.push(fn), removeListener: () => {} },
+        onRemoved: { addListener: (fn) => listeners.onRemoved.push(fn), removeListener: () => {} }
+      }
+    }
+  });
+
+  // 1. Child tab opened before any click when native host is missing must NOT be closed
+  listeners.onCreated[0]({ id: 301, openerTabId: 10, pendingUrl: "https://developer.mozilla.org/" });
+  await Promise.resolve();
+  assert.strictEqual(nativeCalls.length, 1);
+  assert.strictEqual(removedTabs.length, 0, "child tab must stay open when native messaging host is absent");
+
+  // 2. Subsequent child tabs fast-return without chrome.tabs.get
+  const getsBefore = tabsGetCalls;
+  listeners.onCreated[0]({ id: 302, openerTabId: 10, pendingUrl: "https://example.org/second" });
+  assert.strictEqual(tabsGetCalls, getsBefore, "onCreated must skip tabs.get once native host is known missing");
+
+  // 3. External click from links.js falls back directly to chrome.tabs.create without re-calling native host
+  const replies = [];
+  listeners.onMessage[0](
+    { type: "openExternal", url: "https://github.com/RNK123" },
+    { tab: { id: 10, url: "https://gemini.google.com/app" } },
+    (r) => replies.push(r)
+  );
+  listeners.onMessage[0](
+    { type: "openExternal", url: "https://docs.rs/", background: true },
+    { tab: { id: 10, url: "https://gemini.google.com/app" } },
+    (r) => replies.push(r)
+  );
+  assert.deepStrictEqual(replies.map((r) => r.ok), [true, true]);
+  assert.strictEqual(nativeCalls.length, 1, "must not re-invoke missing native host after detection");
+  assert.deepStrictEqual(createdTabs, [
+    { url: "https://github.com/RNK123", active: true, openerTabId: 10 },
+    { url: "https://docs.rs/", active: false, openerTabId: 10 }
+  ]);
+});
+
+test("background.js: standalone fallback opens tab on first click when sendNativeMessage rejects", async () => {
+  const listeners = { onMessage: [], onCreated: [] };
+  const createdTabs = [];
+  let nativeCalls = 0;
+
+  vm.runInNewContext(readExt("background.js"), {
+    URL,
+    Date: class { static now() { return 1000; } },
+    setTimeout: () => 0,
+    clearTimeout: () => {},
+    chrome: {
+      runtime: {
+        lastError: null,
+        sendNativeMessage: () => {
+          nativeCalls++;
+          return Promise.reject(new Error("Specified native messaging host not found."));
+        },
+        onMessage: { addListener: (fn) => listeners.onMessage.push(fn) }
+      },
+      tabs: {
+        get: () => {},
+        create: (props) => {
+          createdTabs.push({ url: props.url, active: props.active, openerTabId: props.openerTabId });
+          return Promise.resolve({ id: 601 });
+        },
+        remove: () => Promise.resolve(),
+        onCreated: { addListener: (fn) => listeners.onCreated.push(fn) },
+        onUpdated: { addListener: () => {}, removeListener: () => {} },
+        onRemoved: { addListener: () => {}, removeListener: () => {} }
+      }
+    }
+  });
+
+  listeners.onMessage[0](
+    { type: "openExternal", url: "https://example.com/first" },
+    { tab: { id: 42, url: "https://gemini.google.com/app" } },
+    () => {}
+  );
+  await Promise.resolve();
+  assert.strictEqual(nativeCalls, 1);
+  assert.deepStrictEqual(createdTabs, [
+    { url: "https://example.com/first", active: true, openerTabId: 42 }
+  ]);
 });
 
 // ============================================================================
@@ -1670,4 +1791,15 @@ test("clean.js: cleanDisclaimer keeps cleaning when cachedInputEl is INPUT-CONTA
   assert(isHidden(lateDisclaimer), "subsequent disclaimer next to INPUT-CONTAINER must still be hidden without input-area-v2");
 });
 
-console.log(`All ${passed} extension tests passed.`);
+(async () => {
+  let passed = 0;
+  for (const t of testQueue) {
+    await t.fn();
+    passed++;
+    console.log(`  ok  ${t.name}`);
+  }
+  console.log(`All ${passed} extension tests passed.`);
+})().catch((err) => {
+  console.error(err);
+  process.exit(1);
+});
