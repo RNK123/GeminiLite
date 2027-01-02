@@ -52,7 +52,7 @@
         assert!(has(&args, &format!("--load-extension={EXT_PATH}")) && has(&args, &format!("--disable-extensions-except={EXT_PATH}")));
         assert!(has(&args, &format!("--user-data-dir={PROF_PATH}")) && count_prefix(&args, "--disk-cache-dir=") == 0);
         assert!(has(&args, "--disk-cache-size=67108864") && !has(&args, "--process-per-site") && !has(&args, "--disable-background-networking"));
-        assert!(has(&args, "--renderer-process-limit=2") && has(&args, "--gpu-program-cache-size-kb=2048"));
+        assert!(has(&args, "--renderer-process-limit=2") && has(&args, "--gpu-program-cache-size-kb=8192"));
         assert!(has(&args, "--disable-component-extensions-with-background-pages") && has(&args, "--disable-print-preview"));
         assert!(has(&args, "--disable-background-timer-throttling") && has(&args, "--disable-renderer-backgrounding") && has(&args, "--disable-backgrounding-occluded-windows"));
         assert!(count_prefix(&args, "--origin-to-force-quic-on=") == 0 && count_prefix(&args, "--js-flags=") == 0);
@@ -60,7 +60,7 @@
         assert!(has(&args, "--ui-toolkit=fallback") && has(&args, "--enable-wayland-ime") && has(&args, "--force-dark-mode"));
         assert!(count_prefix(&args, "--ozone-platform") == 1 && has(&args, "--ozone-platform=wayland") && has(&args, "--use-gl=angle") && has(&args, "--use-angle=gl-egl") && has(&args, "--ui-disable-partial-swap") && !has(&args, "--disable-partial-raster"));
         assert!(has(&args, "--disable-client-side-phishing-detection") && has(&args, "--disable-domain-reliability"));
-        assert!(count_prefix(&args, "--force-gpu-mem-available-mb=") == 0 && has(&args, "--gpu-rasterization-msaa-sample-count=0") && has(&args, "--num-raster-threads=4"));
+        assert!(count_prefix(&args, "--force-gpu-mem-available-mb=") == 0 && has(&args, "--gpu-rasterization-msaa-sample-count=0") && has(&args, &format!("--num-raster-threads={}", default_raster_threads())));
 
         assert_eq!(count_prefix(&args, "--enable-features="), 1);
         let enabled = find_prefix(&args, "--enable-features=");
@@ -248,11 +248,26 @@
         assert!(!should_query_portal_theme(&["--force-dark-mode".into()], true, None));
         assert!(!should_query_portal_theme(&["--blink-settings=forceDarkModeEnabled=true".into()], true, None));
         let mut calls = 0;
-        assert_eq!(resolve_portal_theme(true, &[], true, None, || { calls += 1; PortalTheme::Dark }), PortalTheme::Dark);
+        let mut cache = None;
+        assert_eq!(resolve_portal_theme(true, &[], true, &mut cache, || { calls += 1; PortalTheme::Dark }), PortalTheme::Dark);
+        assert_eq!((calls, cache), (1, Some(PortalTheme::Dark)));
+        assert_eq!(resolve_portal_theme(true, &[], true, &mut cache, || { calls += 1; PortalTheme::Light }), PortalTheme::Dark);
         assert_eq!(calls, 1);
-        assert_eq!(resolve_portal_theme(true, &[], true, Some(PortalTheme::Light), || { calls += 1; PortalTheme::Dark }), PortalTheme::Light);
-        assert_eq!(resolve_portal_theme(false, &[], true, None, || { calls += 1; PortalTheme::Dark }), PortalTheme::Unavailable);
-        assert_eq!(calls, 1);
+        let mut light_cache = Some(PortalTheme::Light);
+        assert_eq!(resolve_portal_theme(true, &[], true, &mut light_cache, || { calls += 1; PortalTheme::Dark }), PortalTheme::Light);
+        let mut unavail_cache = None;
+        assert_eq!(resolve_portal_theme(false, &[], true, &mut unavail_cache, || { calls += 1; PortalTheme::Dark }), PortalTheme::Unavailable);
+        assert_eq!((calls, unavail_cache), (1, None));
+    }
+
+    #[test]
+    fn test_raster_threads_clamping() {
+        assert_eq!(raster_threads_for(1), 2);
+        assert_eq!(raster_threads_for(2), 2);
+        assert_eq!(raster_threads_for(3), 3);
+        assert_eq!(raster_threads_for(4), 4);
+        assert_eq!(raster_threads_for(6), 4);
+        assert_eq!(raster_threads_for(16), 4);
     }
     #[test]
     fn test_has_hardware_vulkan_icd_empty_driver_files_falls_through() {

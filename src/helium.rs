@@ -16,9 +16,8 @@ const HELIUM_WRAPPER: &str = "/opt/helium-browser-bin/helium-wrapper";
 const SYS_FLAGS_CONF: &str = "/etc/helium-browser-flags.conf";
 const GEMINI_URL: &str = "https://gemini.google.com/app";
 const DISK_CACHE_SIZE_BYTES: &str = "67108864";
-const RASTER_THREADS: &str = "4";
 const RENDERER_PROCESS_LIMIT: &str = "2";
-const GPU_PROGRAM_CACHE_SIZE_KB: &str = "2048";
+const GPU_PROGRAM_CACHE_SIZE_KB: &str = "8192";
 const MALLOC_ARENA_MAX_DEFAULT: &str = "2";
 
 // Vulkan is incompatible with --ozone-platform=wayland in Helium 158; applied on X11 only.
@@ -116,11 +115,8 @@ pub fn launch(
     if Path::new(HELIUM_BIN).is_file() {
         let config_flags = load_system_and_user_flags();
         let effective_portal_theme = resolve_portal_theme(
-            mode.isolated, &config_flags, wayland_active, portal_theme_cache, dbus::query_portal_theme_oneshot,
+            mode.isolated, &config_flags, wayland_active, &mut portal_theme_cache, dbus::query_portal_theme_oneshot,
         );
-        if mode.isolated && should_query_portal_theme(&config_flags, wayland_active, portal_theme_cache) {
-            portal_theme_cache = Some(effective_portal_theme);
-        }
         let args = build_direct_args(
             mode, config_flags, ext_dir, profile_dir, wayland_active, effective_portal_theme, has_vulkan_icd,
         );
@@ -140,7 +136,7 @@ pub fn launch(
     }
     let fallback_args = if mode.isolated {
         let effective_portal_theme = resolve_portal_theme(
-            true, &[], wayland_active, portal_theme_cache, dbus::query_portal_theme_oneshot,
+            true, &[], wayland_active, &mut portal_theme_cache, dbus::query_portal_theme_oneshot,
         );
         build_direct_args(mode, Vec::new(), ext_dir, profile_dir, wayland_active, effective_portal_theme, has_vulkan_icd)
     } else if mode.app_mode {
@@ -170,6 +166,14 @@ pub fn launch(
 
 fn default_malloc_arena_max(existing: Option<&OsStr>) -> Option<&'static str> {
     existing.is_none().then_some(MALLOC_ARENA_MAX_DEFAULT)
+}
+
+fn raster_threads_for(parallelism: usize) -> usize {
+    parallelism.clamp(2, 4)
+}
+
+fn default_raster_threads() -> usize {
+    raster_threads_for(std::thread::available_parallelism().map_or(4, std::num::NonZeroUsize::get))
 }
 
 fn is_wayland_session() -> bool {
@@ -445,11 +449,16 @@ fn should_query_portal_theme(config_flags: &[String], wayland_active: bool, pres
     preset.is_none() && flags_use_wayland(config_flags, wayland_active) && !flags_have_dark_override(config_flags)
 }
 fn resolve_portal_theme(
-    isolated: bool, config_flags: &[String], wayland_active: bool, preset: Option<PortalTheme>,
+    isolated: bool, config_flags: &[String], wayland_active: bool, cache: &mut Option<PortalTheme>,
     query: impl FnOnce() -> PortalTheme,
 ) -> PortalTheme {
-    if isolated && should_query_portal_theme(config_flags, wayland_active, preset) { query() }
-    else { preset.unwrap_or(PortalTheme::Unavailable) }
+    if isolated && should_query_portal_theme(config_flags, wayland_active, *cache) {
+        let theme = query();
+        *cache = Some(theme);
+        theme
+    } else {
+        cache.unwrap_or(PortalTheme::Unavailable)
+    }
 }
 
 fn build_direct_args(
@@ -556,7 +565,7 @@ fn build_direct_args(
             merger.push_unique("--gpu-rasterization-msaa-sample-count=0");
         }
         if !merger.has_prefix("--num-raster-threads=") {
-            merger.push_unique(&format!("--num-raster-threads={RASTER_THREADS}"));
+            merger.push_unique(&format!("--num-raster-threads={}", default_raster_threads()));
         }
         for flag in ISOLATED_COLD_START_FLAGS {
             merger.push_unique(flag);

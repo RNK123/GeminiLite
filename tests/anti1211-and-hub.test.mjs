@@ -186,11 +186,13 @@ test("createBundleCache produces valid ustar tar.gz, memoizes buffers, and emits
 // grows it, and say why in the commit message. Never raise it just to unblock CI.
 const SRC_LINE_BUDGET = {
   "diag.rs": 150,
+  "json.rs": 300,
   "kwin.rs": 300,
   "main.rs": 400,
   "native_host.rs": 550,
   "prefs.rs": 850,
   "dbus.rs": 750,
+  "dbus_tests.rs": 350,
   "helium.rs": 850,
   "helium_tests.rs": 400,
 };

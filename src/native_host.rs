@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 
 use crate::diag;
+use crate::json::{json_escape, parse_json_string, parse_value, skip_ws};
 
 pub const HOST_NAME: &str = "com.geminilite.opener";
 #[allow(dead_code)] // Verified against extension/manifest.json SPKI key by tests/extension.test.js
@@ -30,25 +31,6 @@ pub fn resolve_host_binary() -> PathBuf {
     crate::home_dir().join(".local/bin/gemini-lite")
 }
 
-fn json_escape(input: &str) -> String {
-    let mut out = String::with_capacity(input.len() + 8);
-    for ch in input.chars() {
-        match ch {
-            '"' => out.push_str("\\\""),
-            '\\' => out.push_str("\\\\"),
-            '\n' => out.push_str("\\n"),
-            '\r' => out.push_str("\\r"),
-            '\t' => out.push_str("\\t"),
-            c if (c as u32) < 0x20 => {
-                use std::fmt::Write as _;
-                let _ = write!(out, "\\u{:04x}", c as u32);
-            }
-            c => out.push(c),
-        }
-    }
-    out
-}
-
 fn build_manifest_json(bin_path: &Path) -> String {
     let escaped_bin = json_escape(&bin_path.to_string_lossy());
     format!(
@@ -61,8 +43,10 @@ pub fn ensure_manifest(profile_dir: &Path, bin_path: &Path) -> io::Result<()> {
     let manifest_path = hosts_dir.join(format!("{HOST_NAME}.json"));
     let expected = build_manifest_json(bin_path);
 
-    if let Ok(existing) = fs::read_to_string(&manifest_path)
-        && existing == expected
+    if let Ok(meta) = fs::metadata(&manifest_path)
+        && meta.len() == expected.len() as u64
+        && let Ok(existing) = fs::read(&manifest_path)
+        && existing == expected.as_bytes()
     {
         return Ok(());
     }
@@ -129,79 +113,6 @@ fn write_frame<W: Write>(writer: &mut W, json: &str) -> io::Result<()> {
     writer.write_all(&len.to_le_bytes())?;
     writer.write_all(bytes)?;
     writer.flush()
-}
-
-use crate::prefs::{parse_value, skip_ws};
-
-fn parse_hex_u16(bytes: &[u8], start: usize) -> Option<u16> {
-    let hex = std::str::from_utf8(bytes.get(start..start + 4)?).ok()?;
-    u16::from_str_radix(hex, 16).ok()
-}
-
-fn parse_json_string(bytes: &[u8], start: usize) -> Option<(String, usize)> {
-    if bytes.get(start) != Some(&b'"') {
-        return None;
-    }
-    let mut i = start + 1;
-    let mut out = String::with_capacity(64);
-    while i < bytes.len() {
-        let run_start = i;
-        while i < bytes.len() {
-            let b = bytes[i];
-            if b == b'"' || b == b'\\' {
-                break;
-            }
-            if b < 0x20 {
-                return None;
-            }
-            i += 1;
-        }
-        if i > run_start {
-            let s = std::str::from_utf8(&bytes[run_start..i]).ok()?;
-            out.push_str(s);
-        }
-        if i >= bytes.len() {
-            return None;
-        }
-        if bytes[i] == b'"' {
-            return Some((out, i + 1));
-        }
-        // bytes[i] == b'\\'
-        i += 1;
-        let esc = *bytes.get(i)?;
-        match esc {
-            b'"' => out.push('"'),
-            b'\\' => out.push('\\'),
-            b'/' => out.push('/'),
-            b'b' => out.push('\u{0008}'),
-            b'f' => out.push('\u{000c}'),
-            b'n' => out.push('\n'),
-            b'r' => out.push('\r'),
-            b't' => out.push('\t'),
-            b'u' => {
-                let code = parse_hex_u16(bytes, i + 1)?;
-                if (0xD800..=0xDBFF).contains(&code) {
-                    if bytes.get(i + 5) != Some(&b'\\') || bytes.get(i + 6) != Some(&b'u') {
-                        return None;
-                    }
-                    let low = parse_hex_u16(bytes, i + 7)?;
-                    if !(0xDC00..=0xDFFF).contains(&low) {
-                        return None;
-                    }
-                    let combined = 0x10000
-                        + ((u32::from(code - 0xD800) << 10) | u32::from(low - 0xDC00));
-                    out.push(char::from_u32(combined)?);
-                    i += 10;
-                } else {
-                    out.push(char::from_u32(u32::from(code))?);
-                    i += 4;
-                }
-            }
-            _ => return None,
-        }
-        i += 1;
-    }
-    None
 }
 
 pub fn extract_url_field(payload: &[u8]) -> Option<String> {

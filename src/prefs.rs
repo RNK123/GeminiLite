@@ -1,6 +1,13 @@
 use std::borrow::Cow;
 use std::fs;
+use std::os::unix::fs::MetadataExt;
 use std::path::Path;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use crate::json::{
+    FieldVisitor, ObjSpan, is_empty_object, is_single_one_array, is_valid_root_object, parse_value,
+    scan_object, skip_bom_and_ws, skip_ws, trim_ascii,
+};
 
 const DISABLED_EXT_IDS: [&str; 2] = [
     "blockjmkbacgjkknlgpkjjiijinjdanf", // built-in uBlock Origin (replaced by GeminiLite DNR)
@@ -10,6 +17,115 @@ const DISABLED_EXT_OBJ: &str = r#"{"state":0,"disable_reasons":[1],"preferences"
 const INITIAL_PREFERENCES: &[u8] = br#"{"extensions":{"settings":{"blockjmkbacgjkknlgpkjjiijinjdanf":{"state":0,"disable_reasons":[1],"preferences":{}},"jfnekidfgkhnfagaabpddmioknbjglgp":{"state":0,"disable_reasons":[1],"preferences":{}}}},"helium":{"noise":{"enabled":false}},"net":{"network_prediction_options":0},"profile":{"cookie_controls_mode":0},"safebrowsing":{"enabled":false,"enhanced":false}}"#;
 const INITIAL_LOCAL_STATE: &[u8] = br#"{"performance_tuning":{"high_efficiency_mode":{"state":0}}}"#;
 const SW_MIGRATION_MARKER: &str = ".gl-sw-reset-v4";
+const PREFS_STAMP_FILE: &str = ".gl-prefs-stamp-v1";
+const PREFS_STAMP_VERSION: &str = "v1";
+const RACY_WINDOW_SECS: i64 = 2;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct FileStamp {
+    ino: u64,
+    len: u64,
+    mtime_sec: i64,
+    mtime_nsec: i64,
+}
+
+fn file_stamp(path: &Path) -> Option<FileStamp> {
+    let meta = fs::metadata(path).ok()?;
+    if !meta.is_file() {
+        return None;
+    }
+    Some(FileStamp {
+        ino: meta.ino(),
+        len: meta.len(),
+        mtime_sec: meta.mtime(),
+        mtime_nsec: meta.mtime_nsec(),
+    })
+}
+
+fn now_unix() -> Option<(i64, i64)> {
+    let d = SystemTime::now().duration_since(UNIX_EPOCH).ok()?;
+    Some((i64::try_from(d.as_secs()).ok()?, i64::from(d.subsec_nanos())))
+}
+
+fn is_racy_clean(stamp: FileStamp, now: (i64, i64)) -> bool {
+    let cutoff_sec = now.0.saturating_sub(RACY_WINDOW_SECS);
+    (stamp.mtime_sec, stamp.mtime_nsec) < (cutoff_sec, now.1)
+}
+
+fn push_u64(buf: &mut Vec<u8>, mut n: u64) {
+    let mut tmp = [0u8; 20];
+    let mut i = tmp.len();
+    loop {
+        i -= 1;
+        tmp[i] = b'0' + (n % 10) as u8;
+        n /= 10;
+        if n == 0 {
+            break;
+        }
+    }
+    buf.extend_from_slice(&tmp[i..]);
+}
+
+fn push_i64(buf: &mut Vec<u8>, n: i64) {
+    if n < 0 {
+        buf.push(b'-');
+    }
+    push_u64(buf, n.unsigned_abs());
+}
+
+fn format_stamp(ls: FileStamp, pref: FileStamp) -> Vec<u8> {
+    let mut buf = Vec::with_capacity(96);
+    buf.extend_from_slice(PREFS_STAMP_VERSION.as_bytes());
+    for s in [ls, pref] {
+        buf.push(b' ');
+        push_u64(&mut buf, s.ino);
+        buf.push(b' ');
+        push_u64(&mut buf, s.len);
+        buf.push(b' ');
+        push_i64(&mut buf, s.mtime_sec);
+        buf.push(b' ');
+        push_i64(&mut buf, s.mtime_nsec);
+    }
+    buf.push(b'\n');
+    buf
+}
+
+fn parse_stamp(raw: &str) -> Option<(FileStamp, FileStamp)> {
+    let mut it = raw.split_ascii_whitespace();
+    if it.next()? != PREFS_STAMP_VERSION {
+        return None;
+    }
+    let next_file = |it: &mut std::str::SplitAsciiWhitespace<'_>| -> Option<FileStamp> {
+        Some(FileStamp {
+            ino: it.next()?.parse().ok()?,
+            len: it.next()?.parse().ok()?,
+            mtime_sec: it.next()?.parse().ok()?,
+            mtime_nsec: it.next()?.parse().ok()?,
+        })
+    };
+    let ls = next_file(&mut it)?;
+    let pref = next_file(&mut it)?;
+    it.next().is_none().then_some((ls, pref))
+}
+
+fn stamp_matches(profile_dir: &Path, ls_path: &Path, pref_path: &Path, now: Option<(i64, i64)>) -> bool {
+    let Some(now) = now else {
+        return false;
+    };
+    let Ok(raw) = fs::read_to_string(profile_dir.join(PREFS_STAMP_FILE)) else {
+        return false;
+    };
+    let Some((exp_ls, exp_pref)) = parse_stamp(&raw) else {
+        return false;
+    };
+    let (Some(cur_ls), Some(cur_pref)) = (file_stamp(ls_path), file_stamp(pref_path)) else {
+        return false;
+    };
+    cur_ls == exp_ls
+        && cur_pref == exp_pref
+        && is_racy_clean(cur_ls, now)
+        && is_racy_clean(cur_pref, now)
+}
 
 fn read_local_hostname() -> String {
     for p in ["/proc/sys/kernel/hostname", "/etc/hostname"] {
@@ -81,19 +197,33 @@ fn patch_json_file(path: &Path, initial: &[u8], patcher: fn(&[u8]) -> PatchOutco
 ///   `net.network_prediction_options = 0`, `safebrowsing.{enabled,enhanced} = false`,
 ///   built-in `uBlock Origin` & `extstore_fixups` disabled).
 pub fn prepare_isolated_profile(profile_dir: &Path) {
+    prepare_isolated_profile_at(profile_dir, now_unix());
+}
+
+fn prepare_isolated_profile_at(profile_dir: &Path, now: Option<(i64, i64)>) {
     if has_active_singleton_lock(profile_dir, None, Path::new("/proc")) {
         return;
     }
     let default_dir = profile_dir.join("Default");
     let marker_path = profile_dir.join(SW_MIGRATION_MARKER);
-    if !marker_path.exists() && fs::create_dir_all(profile_dir).is_ok() {
+    let ls_path = profile_dir.join("Local State");
+    let pref_path = default_dir.join("Preferences");
+
+    let marker_exists = marker_path.exists();
+    if marker_exists && stamp_matches(profile_dir, &ls_path, &pref_path, now) {
+        return;
+    }
+    if !marker_exists && fs::create_dir_all(profile_dir).is_ok() {
         for rel in ["Service Worker", "Code Cache/js", "GPUCache"] {
             let _ = fs::remove_dir_all(default_dir.join(rel));
         }
         let _ = fs::write(&marker_path, b"v3.9.0-sw4\n");
     }
-    patch_json_file(&profile_dir.join("Local State"), INITIAL_LOCAL_STATE, patch_local_state_bytes);
-    patch_json_file(&default_dir.join("Preferences"), INITIAL_PREFERENCES, patch_preferences_bytes);
+    patch_json_file(&ls_path, INITIAL_LOCAL_STATE, patch_local_state_bytes);
+    patch_json_file(&pref_path, INITIAL_PREFERENCES, patch_preferences_bytes);
+    if let (Some(ls), Some(pref)) = (file_stamp(&ls_path), file_stamp(&pref_path)) {
+        let _ = crate::write_atomic(&profile_dir.join(PREFS_STAMP_FILE), &format_stamp(ls, pref));
+    }
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -101,12 +231,6 @@ enum PatchOutcome {
     AlreadyClean,
     Patched(Vec<u8>),
     Untouched,
-}
-
-#[derive(Clone, Copy)]
-struct ObjSpan {
-    end: usize,
-    empty: bool,
 }
 
 #[derive(Default, Clone, Copy)]
@@ -346,11 +470,11 @@ fn patch_local_state_bytes(bytes: &[u8]) -> PatchOutcome {
     let mut perf = ObjState::Missing;
     let mut high_eff = ObjState::Missing;
     let mut state_span = None;
-    let Some(root) = scan_object(bytes, start, 0, |key, vs, d| {
+    let Some(root) = scan_object(bytes, start, 0, &mut |key, vs, d| {
         if key == b"performance_tuning" {
-            scan_child_obj(bytes, vs, d, &mut perf, |k, vs, d| {
+            scan_child_obj(bytes, vs, d, &mut perf, &mut |k, vs, d| {
                 if k == b"high_efficiency_mode" {
-                    scan_child_obj(bytes, vs, d, &mut high_eff, |k, vs, d| {
+                    scan_child_obj(bytes, vs, d, &mut high_eff, &mut |k, vs, d| {
                         let ve = parse_value(bytes, vs, d)?;
                         if k == b"state" {
                             state_span = Some((vs, ve));
@@ -398,163 +522,13 @@ fn is_ext_clean(bytes: &[u8], obj: ObjState, fields: &[Option<(usize, usize)>; 3
         && fields[2].is_none_or(|span| is_empty_object(bytes, span))
 }
 
-// Single-pass RFC 8259 byte-span JSON scanner & validator (zero external crates).
-
-#[inline]
-fn skip_bom_and_ws(bytes: &[u8]) -> usize {
-    skip_ws(bytes, if bytes.starts_with(b"\xEF\xBB\xBF") { 3 } else { 0 })
-}
-
-#[inline]
-pub(crate) fn skip_ws(bytes: &[u8], mut i: usize) -> usize {
-    while i < bytes.len() && matches!(bytes[i], b' ' | b'\t' | b'\n' | b'\r') {
-        i += 1;
-    }
-    i
-}
-
-#[inline]
-fn trim_ascii(slice: &[u8]) -> &[u8] {
-    let mut start = 0;
-    let mut end = slice.len();
-    while start < end && matches!(slice[start], b' ' | b'\t' | b'\n' | b'\r') {
-        start += 1;
-    }
-    while end > start && matches!(slice[end - 1], b' ' | b'\t' | b'\n' | b'\r') {
-        end -= 1;
-    }
-    &slice[start..end]
-}
-
-fn parse_string(bytes: &[u8], start: usize) -> Option<usize> {
-    if start >= bytes.len() || bytes[start] != b'"' {
-        return None;
-    }
-    let mut i = start + 1;
-    while i < bytes.len() {
-        let b = bytes[i];
-        if b >= 0x20 && b != b'"' && b != b'\\' {
-            i += 1;
-            continue;
-        }
-        match b {
-            b'"' => return Some(i + 1),
-            b'\\' => {
-                i += 1;
-                if i >= bytes.len() {
-                    return None;
-                }
-                match bytes[i] {
-                    b'"' | b'\\' | b'/' | b'b' | b'f' | b'n' | b'r' | b't' => i += 1,
-                    b'u' if i + 5 <= bytes.len() && bytes[i + 1..i + 5].iter().all(u8::is_ascii_hexdigit) => {
-                        i += 5;
-                    }
-                    _ => return None,
-                }
-            }
-            _ => return None,
-        }
-    }
-    None
-}
-
-#[inline]
-fn skip_digits(bytes: &[u8], mut i: usize) -> usize {
-    while i < bytes.len() && bytes[i].is_ascii_digit() {
-        i += 1;
-    }
-    i
-}
-
-fn parse_number(bytes: &[u8], mut i: usize) -> Option<usize> {
-    if i < bytes.len() && bytes[i] == b'-' { i += 1; }
-    if i >= bytes.len() { return None; }
-    if bytes[i] == b'0' { i += 1; } else if bytes[i].is_ascii_digit() { i = skip_digits(bytes, i); } else { return None; }
-    if i < bytes.len() && bytes[i] == b'.' {
-        i += 1;
-        if i >= bytes.len() || !bytes[i].is_ascii_digit() { return None; }
-        i = skip_digits(bytes, i);
-    }
-    if i < bytes.len() && matches!(bytes[i], b'e' | b'E') {
-        i += 1;
-        if i < bytes.len() && matches!(bytes[i], b'+' | b'-') { i += 1; }
-        if i >= bytes.len() || !bytes[i].is_ascii_digit() { return None; }
-        i = skip_digits(bytes, i);
-    }
-    Some(i)
-}
-
-pub(crate) fn parse_value(bytes: &[u8], start: usize, depth: usize) -> Option<usize> {
-    if depth > 64 {
-        return None;
-    }
-    let i = skip_ws(bytes, start);
-    if i >= bytes.len() {
-        return None;
-    }
-    match bytes[i] {
-        b'"' => parse_string(bytes, i),
-        b'{' => scan_object(bytes, i, depth + 1, |_, vs, d| parse_value(bytes, vs, d)).map(|s| s.end),
-        b'[' => {
-            let mut pos = skip_ws(bytes, i + 1);
-            if pos < bytes.len() && bytes[pos] == b']' {
-                return Some(pos + 1);
-            }
-            loop {
-                pos = skip_ws(bytes, parse_value(bytes, pos, depth + 1)?);
-                if pos >= bytes.len() {
-                    return None;
-                }
-                match bytes[pos] {
-                    b',' => pos = skip_ws(bytes, pos + 1),
-                    b']' => return Some(pos + 1),
-                    _ => return None,
-                }
-            }
-        }
-        b't' => bytes[i..].starts_with(b"true").then_some(i + 4),
-        b'f' => bytes[i..].starts_with(b"false").then_some(i + 5),
-        b'n' => bytes[i..].starts_with(b"null").then_some(i + 4),
-        b'-' | b'0'..=b'9' => parse_number(bytes, i),
-        _ => None,
-    }
-}
-
-fn scan_object<F>(bytes: &[u8], obj_start: usize, depth: usize, mut on_field: F) -> Option<ObjSpan>
-where
-    F: FnMut(&[u8], usize, usize) -> Option<usize>,
-{
-    if depth > 64 || obj_start >= bytes.len() || bytes[obj_start] != b'{' {
-        return None;
-    }
-    let mut pos = skip_ws(bytes, obj_start + 1);
-    if pos < bytes.len() && bytes[pos] == b'}' {
-        return Some(ObjSpan { end: pos + 1, empty: true });
-    }
-    loop {
-        let key_end = parse_string(bytes, pos)?;
-        let key = &bytes[pos + 1..key_end - 1];
-        pos = skip_ws(bytes, key_end);
-        if pos >= bytes.len() || bytes[pos] != b':' {
-            return None;
-        }
-        let val_start = skip_ws(bytes, pos + 1);
-        pos = skip_ws(bytes, on_field(key, val_start, depth + 1)?);
-        if pos >= bytes.len() {
-            return None;
-        }
-        match bytes[pos] {
-            b',' => pos = skip_ws(bytes, pos + 1),
-            b'}' => return Some(ObjSpan { end: pos + 1, empty: false }),
-            _ => return None,
-        }
-    }
-}
-
-fn scan_child_obj<F>(bytes: &[u8], start: usize, depth: usize, slot: &mut ObjState, on_field: F) -> Option<usize>
-where
-    F: FnMut(&[u8], usize, usize) -> Option<usize>,
-{
+fn scan_child_obj(
+    bytes: &[u8],
+    start: usize,
+    depth: usize,
+    slot: &mut ObjState,
+    on_field: FieldVisitor<'_>,
+) -> Option<usize> {
     if start >= bytes.len() || bytes[start] != b'{' {
         *slot = ObjState::Invalid;
         return parse_value(bytes, start, depth);
@@ -583,18 +557,18 @@ fn scan_root(bytes: &[u8]) -> Option<Scan> {
     let mut safebrowsing_enabled = None;
     let mut safebrowsing_enhanced = None;
 
-    let root = scan_object(bytes, start, 0, |key, vs, d| match key {
+    let root = scan_object(bytes, start, 0, &mut |key, vs, d| match key {
         b"extensions" => {
             settings = ObjState::Missing;
             disabled = [ExtScan::default(); 2];
-            scan_child_obj(bytes, vs, d, &mut extensions, |k, vs, d| {
+            scan_child_obj(bytes, vs, d, &mut extensions, &mut |k, vs, d| {
                 if k == b"settings" {
                     disabled = [ExtScan::default(); 2];
-                    scan_child_obj(bytes, vs, d, &mut settings, |k, vs, d| {
+                    scan_child_obj(bytes, vs, d, &mut settings, &mut |k, vs, d| {
                         if let Some(idx) = DISABLED_EXT_IDS.iter().position(|id| k == id.as_bytes()) {
                             let ext = &mut disabled[idx];
                             *ext = ExtScan::default();
-                            scan_child_obj(bytes, vs, d, &mut ext.obj, |k, vs, d| {
+                            scan_child_obj(bytes, vs, d, &mut ext.obj, &mut |k, vs, d| {
                                 let ve = parse_value(bytes, vs, d)?;
                                 match k {
                                     b"state" => ext.fields[0] = Some((vs, ve)),
@@ -615,7 +589,7 @@ fn scan_root(bytes: &[u8]) -> Option<Scan> {
         }
         b"profile" => {
             cookie_controls_mode = None;
-            scan_child_obj(bytes, vs, d, &mut profile, |k, vs, d| {
+            scan_child_obj(bytes, vs, d, &mut profile, &mut |k, vs, d| {
                 let ve = parse_value(bytes, vs, d)?;
                 if k == b"cookie_controls_mode" { cookie_controls_mode = Some((vs, ve)); }
                 Some(ve)
@@ -624,10 +598,10 @@ fn scan_root(bytes: &[u8]) -> Option<Scan> {
         b"helium" => {
             helium_noise = ObjState::Missing;
             helium_noise_enabled = None;
-            scan_child_obj(bytes, vs, d, &mut helium, |k, vs, d| {
+            scan_child_obj(bytes, vs, d, &mut helium, &mut |k, vs, d| {
                 if k == b"noise" {
                     helium_noise_enabled = None;
-                    scan_child_obj(bytes, vs, d, &mut helium_noise, |k, vs, d| {
+                    scan_child_obj(bytes, vs, d, &mut helium_noise, &mut |k, vs, d| {
                         let ve = parse_value(bytes, vs, d)?;
                         if k == b"enabled" { helium_noise_enabled = Some((vs, ve)); }
                         Some(ve)
@@ -639,7 +613,7 @@ fn scan_root(bytes: &[u8]) -> Option<Scan> {
         }
         b"net" => {
             network_prediction_options = None;
-            scan_child_obj(bytes, vs, d, &mut net, |k, vs, d| {
+            scan_child_obj(bytes, vs, d, &mut net, &mut |k, vs, d| {
                 let ve = parse_value(bytes, vs, d)?;
                 if k == b"network_prediction_options" { network_prediction_options = Some((vs, ve)); }
                 Some(ve)
@@ -648,7 +622,7 @@ fn scan_root(bytes: &[u8]) -> Option<Scan> {
         b"safebrowsing" => {
             safebrowsing_enabled = None;
             safebrowsing_enhanced = None;
-            scan_child_obj(bytes, vs, d, &mut safebrowsing, |k, vs, d| {
+            scan_child_obj(bytes, vs, d, &mut safebrowsing, &mut |k, vs, d| {
                 let ve = parse_value(bytes, vs, d)?;
                 match k {
                     b"enabled" => safebrowsing_enabled = Some((vs, ve)),
@@ -668,21 +642,6 @@ fn scan_root(bytes: &[u8]) -> Option<Scan> {
         helium, helium_noise, helium_noise_enabled, net, network_prediction_options,
         safebrowsing, safebrowsing_enabled, safebrowsing_enhanced,
     })
-}
-
-fn is_valid_root_object(bytes: &[u8]) -> bool {
-    let start = skip_bom_and_ws(bytes);
-    start < bytes.len()
-        && bytes[start] == b'{'
-        && parse_value(bytes, start, 0).is_some_and(|end| skip_ws(bytes, end) == bytes.len())
-}
-
-fn is_empty_object(bytes: &[u8], span: (usize, usize)) -> bool {
-    span.1 >= span.0 + 2 && bytes[span.0] == b'{' && bytes[span.1 - 1] == b'}' && trim_ascii(&bytes[span.0 + 1..span.1 - 1]).is_empty()
-}
-
-fn is_single_one_array(bytes: &[u8], span: (usize, usize)) -> bool {
-    span.1 >= span.0 + 2 && bytes[span.0] == b'[' && bytes[span.1 - 1] == b']' && trim_ascii(&bytes[span.0 + 1..span.1 - 1]) == b"1"
 }
 
 #[cfg(test)]
@@ -792,5 +751,46 @@ mod tests {
         assert!(is_valid_root_object(&out));
         let deep = format!("{}1{}", r#"{"a":"#.repeat(70), "}".repeat(70));
         assert_eq!(patch_str(&deep), PatchOutcome::Untouched);
+    }
+
+    #[test]
+    fn test_prefs_stamp_fast_path_and_racy_window() {
+        let base = std::env::temp_dir().join(format!("gl_prefs_stamp_ut_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        let default_dir = base.join("Default");
+        fs::create_dir_all(&default_dir).unwrap();
+        let ls_path = base.join("Local State");
+        let pref_path = default_dir.join("Preferences");
+        let dirty_ls = br#"{"performance_tuning":{"high_efficiency_mode":{"state":2}}}"#;
+
+        fs::write(base.join(SW_MIGRATION_MARKER), b"v3.9.0-sw4\n").unwrap();
+        fs::write(&ls_path, dirty_ls).unwrap();
+        fs::write(&pref_path, INITIAL_PREFERENCES).unwrap();
+        let s_ls = file_stamp(&ls_path).unwrap();
+        let s_pref = file_stamp(&pref_path).unwrap();
+        let max_mtime = s_ls.mtime_sec.max(s_pref.mtime_sec);
+        fs::write(base.join(PREFS_STAMP_FILE), format_stamp(s_ls, s_pref)).unwrap();
+
+        // Past the 2s racy window: stamp matches, fast-path returns without reading/patching.
+        prepare_isolated_profile_at(&base, Some((max_mtime + 10, 0)));
+        assert_eq!(fs::read(&ls_path).unwrap(), dirty_ls);
+
+        // Inside the 2s racy window: fast-path misses and heals Local State.
+        prepare_isolated_profile_at(&base, Some((max_mtime + 1, 0)));
+        assert_eq!(patch_local_state_bytes(&fs::read(&ls_path).unwrap()), PatchOutcome::AlreadyClean);
+
+        // Modified file with stale stamp (even past racy window): fast-path misses and patches.
+        let modified_ls = br#"{"performance_tuning":{"high_efficiency_mode":{"state":12}}}"#;
+        fs::write(&ls_path, modified_ls).unwrap();
+        let new_mtime = file_stamp(&ls_path).unwrap().mtime_sec;
+        prepare_isolated_profile_at(&base, Some((new_mtime + 10, 0)));
+        assert_eq!(patch_local_state_bytes(&fs::read(&ls_path).unwrap()), PatchOutcome::AlreadyClean);
+
+        // Deleted file with stale stamp: fast-path misses and recreates the file.
+        fs::remove_file(&ls_path).unwrap();
+        prepare_isolated_profile_at(&base, Some((new_mtime + 10, 0)));
+        assert_eq!(patch_local_state_bytes(&fs::read(&ls_path).unwrap()), PatchOutcome::AlreadyClean);
+
+        let _ = fs::remove_dir_all(&base);
     }
 }

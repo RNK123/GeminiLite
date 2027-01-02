@@ -1,6 +1,7 @@
 mod dbus;
 mod diag;
 mod helium;
+mod json;
 mod kwin;
 mod native_host;
 mod prefs;
@@ -78,7 +79,11 @@ pub fn write_atomic(target: &Path, content: &[u8]) -> io::Result<()> {
 }
 
 fn data_dir() -> PathBuf {
-    home_dir().join(".local/share/gemini-lite")
+    env::var_os("XDG_DATA_HOME")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| home_dir().join(".local/share"))
+        .join("gemini-lite")
 }
 
 fn parse_args<I: IntoIterator<Item = String>>(args: I) -> Result<CliAction, String> {

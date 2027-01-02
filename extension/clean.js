@@ -16,7 +16,7 @@
     isMenuPanel, isZoneSubtreeRoot, isSpineStopNode, isOwnedByPanel, findMenuItemHost, isProtectedMenuItem,
     hasDirectInputChild, isSkipNode, isOverlayNoise, findGoogleAppsHost, findUpsellHost,
     isDisclaimerNode, isLocationNode, hashInt, hashStr, fastTextSig, getShortText, getCleanLabel,
-    topLevelNodes, inspectRowIcons, getAttrMeta, readHrefAttr, getHref
+    topLevelNodes, inspectRow, readHrefAttr
   } = R;
 
   let cachedDocEl = document.documentElement;
@@ -29,6 +29,7 @@
   const state = {
     cachedOverlay: null,
     cachedHeader: null,
+    cachedSidenav: null,
     cachedInputEl: null,
     cachedInputParent: null,
     mainObs: null,
@@ -47,6 +48,8 @@
   const observedSubtrees = new WeakSet();
   const navStack = [];
   const spineStack = [];
+  const menuEntries = [];
+  const menuHostMap = new Map();
 
   const isHidden = (el) => hiddenEls.has(el);
   const hideEl = (el) => {
@@ -100,18 +103,19 @@
     return false;
   }
 
+  const resetInputRef = () => {
+    state.cachedInputEl = null;
+    disconnectInputReadyObs();
+    const de = docEl();
+    if (de && de.classList && typeof de.classList.remove === "function") de.classList.remove("gl-input-ready");
+  };
+
   function pruneDisconnectedRefs() {
     if (state.cachedOverlay && !state.cachedOverlay.isConnected) state.cachedOverlay = null;
     if (state.cachedHeader && !state.cachedHeader.isConnected) state.cachedHeader = null;
-    if (state.cachedInputEl && !state.cachedInputEl.isConnected) {
-      state.cachedInputEl = null;
-      disconnectInputReadyObs();
-      const de = docEl();
-      if (de && de.classList && typeof de.classList.remove === "function") de.classList.remove("gl-input-ready");
-    }
-    if (state.inputReadyObs && (!state.inputReadyObsTarget || !state.inputReadyObsTarget.isConnected)) {
-      disconnectInputReadyObs();
-    }
+    if (state.cachedSidenav && !state.cachedSidenav.isConnected) state.cachedSidenav = null;
+    if (state.cachedInputEl && !state.cachedInputEl.isConnected) resetInputRef();
+    if (state.inputReadyObs && (!state.inputReadyObsTarget || !state.inputReadyObsTarget.isConnected)) disconnectInputReadyObs();
     if (state.cachedInputParent && !state.cachedInputParent.isConnected) state.cachedInputParent = null;
   }
 
@@ -119,26 +123,30 @@
     const obs = state.scopedTextObs;
     if (!obs || !el || el.nodeType !== 1 || observedTextRoots.has(el)) return;
     observedTextRoots.add(el);
-    try {
-      obs.observe(el, { characterData: true, subtree: true });
-    } catch (_) {}
+    try { obs.observe(el, { characterData: true, subtree: true }); } catch (_) {}
   }
 
   function observeSubtree(el) {
     const obs = state.mainObs;
     if (!obs || !el || el.nodeType !== 1 || observedSubtrees.has(el)) return;
     observedSubtrees.add(el);
-    try {
-      obs.observe(el, SUBTREE_OBS_OPTS);
-    } catch (_) {}
+    try { obs.observe(el, SUBTREE_OBS_OPTS); } catch (_) {}
   }
 
-  // Attach shallow childList/attribute observers only to structural shell nodes,
-  // stopping strictly before chat/streaming subtrees (infinite-scroller, model-response,
-  // markdown, input-area-v2) so Blink delivers 0 MutationRecords during AI token streaming.
+  function observeZone(el) {
+    if (!el || el.nodeType !== 1) return;
+    observeSubtree(el);
+    observeTextRoot(el);
+  }
+
+  const coreShellReady = () =>
+    !!(state.cachedHeader?.isConnected && state.cachedSidenav?.isConnected && state.cachedOverlay?.isConnected && state.cachedInputEl?.isConnected);
+
+  // Shallow childList/attr observers on shell nodes only; stop before chat/streaming subtrees.
   function attachShellObservers(root) {
     const obs = state.mainObs;
     if (!obs || !root || root.nodeType !== 1) return;
+    if (root === docEl() && coreShellReady()) return;
     spineStack.length = 0;
     spineStack.push(root);
     let budget = 256;
@@ -146,20 +154,13 @@
       while (spineStack.length > 0 && --budget >= 0) {
         const el = spineStack.pop();
         if (!el || el.nodeType !== 1 || isHidden(el) || isSpineStopNode(el) || observedSubtrees.has(el)) continue;
-        if (isZoneSubtreeRoot(el)) {
-          observeSubtree(el);
-          continue;
-        }
+        if (isZoneSubtreeRoot(el)) { observeSubtree(el); continue; }
         if (!observedSpine.has(el)) {
           observedSpine.add(el);
-          try {
-            obs.observe(el, SPINE_OBS_OPTS);
-          } catch (_) {}
+          try { obs.observe(el, SPINE_OBS_OPTS); } catch (_) {}
         }
         for (let c = el.lastElementChild; c; c = c.previousElementSibling) {
-          if (!observedSubtrees.has(c) && !isHidden(c) && !isSpineStopNode(c)) {
-            spineStack.push(c);
-          }
+          if (!observedSubtrees.has(c) && !isHidden(c) && !isSpineStopNode(c)) spineStack.push(c);
         }
       }
     } finally {
@@ -199,57 +200,23 @@
     if (isHidden(el)) return true;
     const row = resolveNavRow(el);
     if (!row) return false;
-
-    if (
-      ALWAYS_HIDE_NAV_TAGS.has(el.tagName) ||
-      ALWAYS_HIDE_NAV_TAGS.has(row.tagName) ||
-      hasAnyClass(el.classList, GET_APP_CLASSES) ||
-      hasAnyClass(row.classList, GET_APP_CLASSES)
-    ) {
+    if (ALWAYS_HIDE_NAV_TAGS.has(el.tagName) || ALWAYS_HIDE_NAV_TAGS.has(row.tagName) || hasAnyClass(el.classList, GET_APP_CLASSES) || hasAnyClass(row.classList, GET_APP_CLASSES)) {
       hideEl(row);
       return true;
     }
-
     const tid1 = el.getAttribute("data-test-id") || "";
     const tid2 = row !== el ? row.getAttribute("data-test-id") || "" : "";
     if ((tid1 && PROTECT_TESTIDS.has(tid1)) || (tid2 && PROTECT_TESTIDS.has(tid2))) return false;
-
-    const elAria = el.getAttribute("aria-label") || "";
-    const elTip = el.getAttribute("mattooltip") || "";
-    const elTitle = el.getAttribute("title") || "";
-    const elHref = readHrefAttr(el);
-    let sig = hashStr(0, elAria);
-    sig = hashStr(sig, elTip);
-    sig = hashStr(sig, elTitle);
-    sig = hashStr(sig, elHref);
-    sig = hashStr(sig, tid1);
-    sig = hashStr(sig, tid2);
-    sig = hashInt(sig, fastTextSig(el));
+    const elAria = el.getAttribute("aria-label") || "", elTip = el.getAttribute("mattooltip") || "", elTitle = el.getAttribute("title") || "", elHref = readHrefAttr(el);
+    const sig = hashInt(hashStr(hashStr(hashStr(hashStr(hashStr(hashStr(0, elAria), elTip), elTitle), elHref), tid1), tid2), fastTextSig(el));
     if (navSigCache.get(el) === sig) return false;
     navSigCache.set(el, sig);
-
-    const iconState = inspectRowIcons(row);
+    const { iconState, meta, href } = inspectRow(el, row, elAria, elTip, elTitle, elHref, foundAnchorHref);
     if (iconState === ICON_PROTECT) return false;
-
     const label = getCleanLabel(el);
-    const meta = getAttrMeta(el, row, elAria, elTip, elTitle);
-    if (PROTECT_LABEL_RE.test(label + " " + meta)) return false;
-
-    const href = getHref(el, row, elHref, foundAnchorHref);
-    if (href && CONV_HREF_RE.test(href)) return false;
-
-    const shouldHide =
-      HIDE_LABELS.has(label) ||
-      (meta && HIDE_META_RE.test(meta)) ||
-      ((tid1 || tid2) && HIDE_TESTID_RE.test(tid1 + " " + tid2)) ||
-      (href &&
-        (HIDE_HREF_RE.test(href) ||
-          href.indexOf("myactivity.google.com") !== -1 ||
-          href.indexOf("labs.google") !== -1 ||
-          href.indexOf("one.google.com/explore-plan") !== -1)) ||
-      iconState === ICON_HIDE;
-
-    if (shouldHide) {
+    if ((label && PROTECT_LABEL_RE.test(label)) || (meta && PROTECT_LABEL_RE.test(meta)) || (href && CONV_HREF_RE.test(href))) return false;
+    if (HIDE_LABELS.has(label) || (meta && HIDE_META_RE.test(meta)) || (tid1 && HIDE_TESTID_RE.test(tid1)) || (tid2 && HIDE_TESTID_RE.test(tid2)) ||
+      (href && (HIDE_HREF_RE.test(href) || href.includes("myactivity.google.com") || href.includes("labs.google") || href.includes("one.google.com/explore-plan"))) || iconState === ICON_HIDE) {
       hideEl(row);
       return true;
     }
@@ -305,7 +272,7 @@
       state.cachedOverlay = document.querySelector(".cdk-overlay-container");
     }
     const overlay = state.cachedOverlay;
-    if (overlay) { observeSubtree(overlay); observeTextRoot(overlay); }
+    if (overlay) observeZone(overlay);
     const panels = overlay
       ? overlay.childElementCount === 0
         ? null
@@ -322,44 +289,50 @@
       if (rawItems.length === 0) continue;
       menuSigCache.set(panel, pSig);
 
-      const entries = [];
-      const hostMap = new Map();
-      for (let i = 0; i < rawItems.length; i++) {
-        const item = rawItems[i];
-        if (!isOwnedByPanel(item, panel)) continue;
-        const host = findMenuItemHost(item, panel);
-        const isProt = isProtectedMenuItem(item, host);
-        let entry = hostMap.get(host);
-        if (entry) {
-          if (isProt) entry.protected = true;
-        } else {
-          entry = { host, protected: isProt, label: undefined };
-          hostMap.set(host, entry);
-          entries.push(entry);
+      menuEntries.length = 0;
+      menuHostMap.clear();
+      try {
+        for (let i = 0; i < rawItems.length; i++) {
+          const item = rawItems[i];
+          const direct = item.parentElement === panel && (item.tagName === "BUTTON" || item.tagName === "A");
+          if (!direct && !isOwnedByPanel(item, panel)) continue;
+          const host = direct ? item : findMenuItemHost(item, panel);
+          const isProt = isProtectedMenuItem(item, host);
+          let entry = menuHostMap.get(host);
+          if (entry) {
+            if (isProt) entry.protected = true;
+          } else {
+            entry = { host, protected: isProt, label: undefined };
+            menuHostMap.set(host, entry);
+            menuEntries.push(entry);
+          }
         }
-      }
-      if (entries.length === 0) continue;
+        if (menuEntries.length === 0) continue;
 
-      let isSettingsMenu = false;
-      for (let i = 0; i < entries.length; i++) {
-        const lbl = getCleanLabel(entries[i].host);
-        entries[i].label = lbl;
-        if (SETTINGS_SIGNATURE_RE.test(lbl)) { isSettingsMenu = true; break; }
-      }
+        let isSettingsMenu = false;
+        for (let i = 0; i < menuEntries.length; i++) {
+          const lbl = getCleanLabel(menuEntries[i].host);
+          menuEntries[i].label = lbl;
+          if (SETTINGS_SIGNATURE_RE.test(lbl)) { isSettingsMenu = true; break; }
+        }
 
-      for (let i = 0; i < entries.length; i++) {
-        const entry = entries[i];
-        if (entry.protected) continue;
-        const lbl = entry.label !== undefined ? entry.label : getCleanLabel(entry.host);
-        if (isSettingsMenu ? !SETTINGS_KEEP_RE.test(lbl) : HIDE_NON_SETTINGS_MENU_LABELS.has(lbl)) {
-          hideEl(entry.host);
+        for (let i = 0; i < menuEntries.length; i++) {
+          const entry = menuEntries[i];
+          if (entry.protected) continue;
+          const lbl = entry.label !== undefined ? entry.label : getCleanLabel(entry.host);
+          if (isSettingsMenu ? !SETTINGS_KEEP_RE.test(lbl) : HIDE_NON_SETTINGS_MENU_LABELS.has(lbl)) {
+            hideEl(entry.host);
+          }
         }
-      }
-      if (isSettingsMenu) {
-        const dividers = panel.querySelectorAll("mat-divider, .mat-divider, hr");
-        for (let d = 0; d < dividers.length; d++) {
-          if (isOwnedByPanel(dividers[d], panel)) hideEl(dividers[d]);
+        if (isSettingsMenu && rawItems.length !== panel.childElementCount) {
+          const dividers = panel.querySelectorAll("mat-divider, .mat-divider, hr");
+          for (let d = 0; d < dividers.length; d++) {
+            if (isOwnedByPanel(dividers[d], panel)) hideEl(dividers[d]);
+          }
         }
+      } finally {
+        menuEntries.length = 0;
+        menuHostMap.clear();
       }
     }
   }
@@ -372,9 +345,12 @@
         tag === "INFINITE-SCROLLER" || tag === "CHAT-WINDOW-CONTENT" || tag === "MAIN" ||
         hasClass(c, "chat-history") || hasClass(c, "chat-container")
       ) continue;
-      if (c.querySelector('textarea, [contenteditable="true"], input-area-v2, model-response, user-query, infinite-scroller')) continue;
       const sig = fastTextSig(c);
       if (disclaimerSigCache.get(c) === sig) continue;
+      if (c.querySelector('textarea, [contenteditable="true"], input-area-v2, model-response, user-query, infinite-scroller')) {
+        disclaimerSigCache.set(c, sig);
+        continue;
+      }
       const txt = getShortText(c, 260);
       disclaimerSigCache.set(c, sig);
       if (txt === null) continue;
@@ -389,29 +365,21 @@
       const explicit = document.querySelectorAll(DISCLAIMER_SEL);
       for (let i = 0; i < explicit.length; i++) hideEl(explicit[i]);
     }
-    if (state.cachedInputEl && !state.cachedInputEl.isConnected) {
-      state.cachedInputEl = null;
-      disconnectInputReadyObs();
-    }
-    if (state.cachedInputParent && !state.cachedInputParent.isConnected) state.cachedInputParent = null;
     let inp = state.cachedInputEl;
+    if (inp && !inp.isConnected) { resetInputRef(); inp = null; }
     if (!inp || inp.tagName === "INPUT-CONTAINER") {
-      const inner = document.querySelector("input-area-v2");
-      if (inner) inp = inner;
-      else if (!inp) inp = document.querySelector("input-container");
+      inp = document.querySelector("input-area-v2") || inp || document.querySelector("input-container");
       if (!inp) return;
       state.cachedInputEl = inp;
-      ensureInputReady(inp);
-    } else {
-      ensureInputReady(inp);
     }
+    ensureInputReady(inp);
     let child = inp;
     let container = inp.parentElement;
     if (!container) return;
     state.cachedInputParent = container;
 
     for (let hop = 0; hop < 3 && container && container.nodeType === 1; hop++) {
-      attachShellObservers(container);
+      if (!observedSpine.has(container) && !observedSubtrees.has(container)) attachShellObservers(container);
       const tag = container.tagName;
       scanDisclaimerSiblings(container, child, tag === "INPUT-GRADIENT" || tag === "INPUT-CONTAINER");
       if (tag !== "INPUT-GRADIENT" && tag !== "INPUT-CONTAINER") break;
@@ -444,8 +412,7 @@
     state.cachedHeader = hdrs[0];
     for (let i = 0; i < hdrs.length; i++) {
       const hdr = hdrs[i];
-      observeSubtree(hdr);
-      observeTextRoot(hdr);
+      observeZone(hdr);
       const btns = hdr.querySelectorAll("a, button");
       for (let j = 0; j < btns.length; j++) {
         const btn = btns[j];
@@ -494,9 +461,11 @@
 
   function cleanAllNavs() {
     const roots = topLevelNodes(document.querySelectorAll(NAV_ROOT_SEL));
+    if (roots.length > 0 && (!state.cachedSidenav || !state.cachedSidenav.isConnected)) {
+      state.cachedSidenav = roots[0];
+    }
     for (let i = 0; i < roots.length; i++) {
-      observeSubtree(roots[i]);
-      observeTextRoot(roots[i]);
+      observeZone(roots[i]);
       walkNav(roots[i]);
     }
   }
@@ -553,7 +522,7 @@
       if (cur === state.cachedOverlay || hasClass(cur, "cdk-overlay-container")) {
         state.cachedOverlay = cur; zone = ZONE_OVERLAY; matched = cur; break;
       }
-      if (isNavRoot(cur)) { zone = ZONE_NAV; matched = cur; break; }
+      if (isNavRoot(cur)) { state.cachedSidenav = cur; zone = ZONE_NAV; matched = cur; break; }
       if (cur === state.cachedHeader || isHeaderEl(cur)) {
         state.cachedHeader = cur; zone = ZONE_HEADER; matched = cur; break;
       }
@@ -590,11 +559,18 @@
     return false;
   };
 
+  let navBatchParent = null, navBatchUniform = true;
   const pushNav = (el) => {
-    if (el && !isHidden(el) && !navBatchSet.has(el)) {
-      navBatchSet.add(el);
-      navBatch.push(el);
+    if (!el || isHidden(el) || navBatchSet.has(el)) return;
+    navBatchSet.add(el);
+    const p = el.parentElement;
+    if (navBatch.length === 0) {
+      navBatchParent = p;
+      navBatchUniform = !!p;
+    } else if (navBatchUniform && p !== navBatchParent) {
+      navBatchUniform = false;
     }
+    navBatch.push(el);
   };
 
   const pushHeader = (el) => {
@@ -620,17 +596,14 @@
     return !!(gp && hasDirectInputChild(gp));
   };
 
-  function handleNavAddedNodes(added, target, matched) {
-    if (matched) observeTextRoot(matched);
+  function handleNavAddedNodes(added, target) {
     for (let j = 0; j < added.length; j++) {
       const n = added[j];
       if (n.nodeType === 1) {
         if (isHidden(n) || isSkipNode(n) || isRippleOrDecor(n)) continue;
         if (n.childElementCount === 0) {
           if (isNavItem(n) || isLocationNode(n)) pushNav(n);
-          else if (n.firstChild || n.tagName === "MAT-ICON" || n.tagName === "GEM-ICON" || isIconClass(n.classList)) {
-            queueNavHost(target, false);
-          }
+          else if (n.firstChild || n.tagName === "MAT-ICON" || n.tagName === "GEM-ICON" || isIconClass(n.classList)) queueNavHost(target, false);
         } else {
           pushNav(n);
         }
@@ -656,11 +629,11 @@
           if (state.cachedInputEl && state.cachedInputEl.isConnected) ensureInputReady(state.cachedInputEl);
         }
         if (hasClass(n, "cdk-overlay-container")) {
-          state.cachedOverlay = n; observeSubtree(n); observeTextRoot(n); mutFlags.overlay = true; continue;
+          state.cachedOverlay = n; observeZone(n); mutFlags.overlay = true; continue;
         }
-        if (isMenuPanel(n)) { observeSubtree(n); observeTextRoot(n); mutFlags.overlay = true; continue; }
-        if (isNavRoot(n)) { observeSubtree(n); observeTextRoot(n); pushNav(n); continue; }
-        if (isHeaderEl(n)) { state.cachedHeader = n; observeSubtree(n); observeTextRoot(n); pushHeader(n); continue; }
+        if (isMenuPanel(n)) { observeZone(n); mutFlags.overlay = true; continue; }
+        if (isNavRoot(n)) { state.cachedSidenav = n; observeZone(n); pushNav(n); continue; }
+        if (isHeaderEl(n)) { state.cachedHeader = n; observeZone(n); pushHeader(n); continue; }
         if (isDisclaimerNode(n)) { hideEl(n); continue; }
         attachShellObservers(n);
         if (n.childElementCount === 0) {
@@ -681,19 +654,29 @@
             ensureInputReady(nestedInp);
           }
         }
-        if (!mutFlags.overlay && n.querySelector(MENU_PANEL_SEL)) mutFlags.overlay = true;
-
-        const rawNavs = n.querySelectorAll(NAV_ROOT_SEL);
-        if (rawNavs.length > 0) {
-          const navs = topLevelNodes(rawNavs);
-          for (let k = 0; k < navs.length; k++) { observeSubtree(navs[k]); observeTextRoot(navs[k]); pushNav(navs[k]); }
+        if (
+          !mutFlags.overlay &&
+          (!state.cachedOverlay || !state.cachedOverlay.isConnected || (n.contains && n.contains(state.cachedOverlay))) &&
+          n.querySelector(MENU_PANEL_SEL)
+        ) {
+          mutFlags.overlay = true;
         }
-        const rawHdrs = n.querySelectorAll(HEADER_SEL);
-        if (rawHdrs.length > 0) {
-          const hdrs = topLevelNodes(rawHdrs);
-          for (let k = 0; k < hdrs.length; k++) { observeSubtree(hdrs[k]); observeTextRoot(hdrs[k]); pushHeader(hdrs[k]); }
+        if (!state.cachedSidenav || !state.cachedSidenav.isConnected) {
+          const rawNavs = n.querySelectorAll(NAV_ROOT_SEL);
+          if (rawNavs.length > 0) {
+            const navs = topLevelNodes(rawNavs);
+            state.cachedSidenav = navs[0];
+            for (let k = 0; k < navs.length; k++) { observeZone(navs[k]); pushNav(navs[k]); }
+          }
         }
-
+        if (!state.cachedHeader || !state.cachedHeader.isConnected) {
+          const rawHdrs = n.querySelectorAll(HEADER_SEL);
+          if (rawHdrs.length > 0) {
+            const hdrs = topLevelNodes(rawHdrs);
+            state.cachedHeader = hdrs[0];
+            for (let k = 0; k < hdrs.length; k++) { observeZone(hdrs[k]); pushHeader(hdrs[k]); }
+          }
+        }
         if (
           !mutFlags.disclaimer &&
           (INPUT_TAGS.has(tag) ||
@@ -711,15 +694,16 @@
   function flushMutationBatches() {
     if (navBatch.length > 0) {
       try {
-        const topNavs = topLevelNodes(navBatch);
+        const topNavs = navBatchUniform ? navBatch : topLevelNodes(navBatch);
         for (let i = 0; i < topNavs.length; i++) {
           const x = topNavs[i];
-          if (isHidden(x)) continue;
-          walkNav(x);
+          if (!isHidden(x)) walkNav(x);
         }
       } finally {
         navBatch.length = 0;
         navBatchSet.clear();
+        navBatchParent = null;
+        navBatchUniform = true;
       }
     }
     if (headerBatch.length > 0) {
@@ -745,11 +729,12 @@
       mutFlags.overlay = mutFlags.disclaimer = false;
 
       const useCache = mutations.length > 1;
-      let lastTarget = null, lastZone = -1, lastMatched = null;
+      let lastTarget = null, lastZone = -1, lastMatched = null, sawRemoval = false;
       try {
         for (let i = 0; i < mutations.length; i++) {
           const m = mutations[i];
           const type = m.type || "childList";
+          if (type === "childList" && m.removedNodes && m.removedNodes.length > 0) sawRemoval = true;
           let target;
           if (type === "characterData") {
             target = m.target && m.target.parentElement;
@@ -773,8 +758,6 @@
             matched = null;
           }
           if (zone === ZONE_SKIP) continue;
-          if (zone === ZONE_OVERLAY && state.cachedOverlay && !state.cachedOverlay.isConnected) state.cachedOverlay = null;
-          if (zone === ZONE_HEADER && state.cachedHeader && !state.cachedHeader.isConnected) state.cachedHeader = null;
 
           let added = null;
           if (type === "childList") {
@@ -819,9 +802,10 @@
             }
             continue;
           }
-          if (zone === ZONE_NAV) handleNavAddedNodes(added, target, matched);
+          if (zone === ZONE_NAV) handleNavAddedNodes(added, target);
           else handleOtherAddedNodes(added, target);
         }
+        if (sawRemoval) pruneDisconnectedRefs();
         flushMutationBatches();
       } finally {
         if (useCache) { zoneCache.clear(); matchedCache.clear(); }
@@ -838,10 +822,7 @@
     const run = () => {
       if (isRawUi()) return;
       pruneDisconnectedRefs();
-      if (!domDirty && state.cachedHeader && state.cachedInputParent) {
-        return;
-      }
-      fullPass();
+      if (domDirty || !state.cachedHeader || !state.cachedInputParent) fullPass();
     };
     if (typeof requestIdleCallback === "function") requestIdleCallback(run, { timeout: 1500 });
     else setTimeout(run, 600);

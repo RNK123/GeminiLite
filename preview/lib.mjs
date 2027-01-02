@@ -11,8 +11,39 @@ export const DISABLED_EXT_IDS = [
   "jfnekidfgkhnfagaabpddmioknbjglgp",
 ];
 
+const PROFILE_PATCH_RULES = {
+  markerFile: ".gl-anti1211-v3",
+  markerContent: "v3.9.0\n",
+  lockFiles: ["SingletonLock", "SingletonCookie", "SingletonSocket"],
+  cacheDirs: [
+    ["Service Worker", "CacheStorage"],
+    ["Service Worker", "ScriptCache"],
+    ["Code Cache", "js"],
+    ["GPUCache"],
+  ],
+  disabledExtPatch: { state: 0, disable_reasons: [1], preferences: {} },
+  localStateSet: [["performance_tuning", "high_efficiency_mode", "state", 0]],
+  prefsSet: [
+    ["helium", "noise", "enabled", false],
+    ["profile", "cookie_controls_mode", 0],
+    ["net", "network_prediction_options", 0],
+  ],
+};
+
 function isPlainObject(v) {
   return Boolean(v) && typeof v === "object" && !Array.isArray(v);
+}
+
+function applyPathSet(root, entries) {
+  for (const entry of entries) {
+    let cur = root;
+    for (let i = 0; i < entry.length - 2; i++) {
+      const key = entry[i];
+      if (!isPlainObject(cur[key])) cur[key] = {};
+      cur = cur[key];
+    }
+    cur[entry[entry.length - 2]] = entry[entry.length - 1];
+  }
 }
 
 /**
@@ -35,22 +66,11 @@ export function patchPreferencesObject(input) {
     const cur = isPlainObject(out.extensions.settings[id]) ? out.extensions.settings[id] : {};
     out.extensions.settings[id] = {
       ...cur,
-      state: 0,
-      disable_reasons: [1],
-      preferences: {},
+      ...structuredClone(PROFILE_PATCH_RULES.disabledExtPatch),
     };
   }
 
-  if (!isPlainObject(out.helium)) out.helium = {};
-  if (!isPlainObject(out.helium.noise)) out.helium.noise = {};
-  out.helium.noise.enabled = false;
-
-  if (!isPlainObject(out.profile)) out.profile = {};
-  out.profile.cookie_controls_mode = 0;
-
-  if (!isPlainObject(out.net)) out.net = {};
-  out.net.network_prediction_options = 0;
-
+  applyPathSet(out, PROFILE_PATCH_RULES.prefsSet);
   return out;
 }
 
@@ -64,18 +84,23 @@ export function patchLocalStateObject(input) {
     throw new TypeError("Local State root must be a JSON object");
   }
   const out = structuredClone(input);
-  if (!isPlainObject(out.performance_tuning)) out.performance_tuning = {};
-  if (!isPlainObject(out.performance_tuning.high_efficiency_mode)) {
-    out.performance_tuning.high_efficiency_mode = {};
-  }
-  out.performance_tuning.high_efficiency_mode.state = 0;
+  applyPathSet(out, PROFILE_PATCH_RULES.localStateSet);
   return out;
 }
 
 export function buildProfilePatcherScripts() {
+  const rulesJson = JSON.stringify(PROFILE_PATCH_RULES);
+  const extIdsJson = JSON.stringify(DISABLED_EXT_IDS);
   const nodeScript = `import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+
+const DISABLED_EXT_IDS = ${extIdsJson};
+const PROFILE_PATCH_RULES = ${rulesJson};
+${isPlainObject}
+${applyPathSet}
+${patchPreferencesObject.toString().replace(/^export /, "")}
+${patchLocalStateObject.toString().replace(/^export /, "")}
 
 const profileDir = process.env.GL_PROFILE_DIR || path.join(os.homedir(), ".local", "share", "gemini-lite", "profile");
 const lockPath = path.join(profileDir, "SingletonLock");
@@ -98,98 +123,62 @@ if (lockExists) {
         if (fs.existsSync("/proc")) {
           staleDeadPid = !fs.existsSync("/proc/" + pid);
         } else {
-          try {
-            process.kill(pid, 0);
-          } catch (e) {
-            if (e && e.code === "ESRCH") staleDeadPid = true;
-          }
+          try { process.kill(pid, 0); } catch (e) { if (e && e.code === "ESRCH") staleDeadPid = true; }
         }
       }
     }
   } catch {}
   if (!staleDeadPid) process.exit(0);
-  for (const name of ["SingletonLock", "SingletonCookie", "SingletonSocket"]) {
+  for (const name of PROFILE_PATCH_RULES.lockFiles) {
     fs.rmSync(path.join(profileDir, name), { force: true });
   }
 }
 
 const defaultDir = path.join(profileDir, "Default");
 fs.mkdirSync(defaultDir, { recursive: true });
-for (const rel of [
-  path.join("Service Worker", "CacheStorage"),
-  path.join("Service Worker", "ScriptCache"),
-  path.join("Code Cache", "js"),
-  "GPUCache",
-]) {
-  fs.rmSync(path.join(defaultDir, rel), { recursive: true, force: true });
+for (const parts of PROFILE_PATCH_RULES.cacheDirs) {
+  fs.rmSync(path.join(defaultDir, ...parts), { recursive: true, force: true });
 }
-fs.writeFileSync(path.join(profileDir, ".gl-anti1211-v3"), "v3.9.0\\n");
+fs.writeFileSync(path.join(profileDir, PROFILE_PATCH_RULES.markerFile), PROFILE_PATCH_RULES.markerContent);
 
-const isObj = (v) => Boolean(v) && typeof v === "object" && !Array.isArray(v);
 const writeAtomicJson = (targetPath, obj) => {
   const tmp = targetPath + ".gl." + process.pid + ".tmp";
   fs.writeFileSync(tmp, JSON.stringify(obj));
   fs.renameSync(tmp, targetPath);
 };
 
-const localStatePath = path.join(profileDir, "Local State");
-let ls = {};
-let lsValid = true;
-if (fs.existsSync(localStatePath)) {
+const readJsonObject = (targetPath) => {
+  if (!fs.existsSync(targetPath)) return {};
   try {
-    const parsed = JSON.parse(fs.readFileSync(localStatePath, "utf8"));
-    if (isObj(parsed)) ls = parsed;
-    else lsValid = false;
+    const parsed = JSON.parse(fs.readFileSync(targetPath, "utf8"));
+    return isPlainObject(parsed) ? parsed : null;
   } catch {
-    lsValid = false;
+    return null;
   }
-}
-if (lsValid) {
-  if (!isObj(ls.performance_tuning)) ls.performance_tuning = {};
-  if (!isObj(ls.performance_tuning.high_efficiency_mode)) ls.performance_tuning.high_efficiency_mode = {};
-  ls.performance_tuning.high_efficiency_mode.state = 0;
-  writeAtomicJson(localStatePath, ls);
-}
+};
+
+const localStatePath = path.join(profileDir, "Local State");
+const ls = readJsonObject(localStatePath);
+if (ls) writeAtomicJson(localStatePath, patchLocalStateObject(ls));
 
 const prefsPath = path.join(defaultDir, "Preferences");
-let obj = {};
-if (fs.existsSync(prefsPath)) {
-  try {
-    const parsed = JSON.parse(fs.readFileSync(prefsPath, "utf8"));
-    if (!isObj(parsed)) process.exit(0);
-    obj = parsed;
-  } catch {
-    process.exit(0);
-  }
-}
-
-if (!isObj(obj.extensions)) obj.extensions = {};
-if (!isObj(obj.extensions.settings)) obj.extensions.settings = {};
-for (const id of ${JSON.stringify(DISABLED_EXT_IDS)}) {
-  const cur = isObj(obj.extensions.settings[id]) ? obj.extensions.settings[id] : {};
-  obj.extensions.settings[id] = { ...cur, state: 0, disable_reasons: [1], preferences: {} };
-}
-if (!isObj(obj.helium)) obj.helium = {};
-if (!isObj(obj.helium.noise)) obj.helium.noise = {};
-obj.helium.noise.enabled = false;
-if (!isObj(obj.profile)) obj.profile = {};
-obj.profile.cookie_controls_mode = 0;
-if (!isObj(obj.net)) obj.net = {};
-obj.net.network_prediction_options = 0;
-
-writeAtomicJson(prefsPath, obj);
+const prefs = readJsonObject(prefsPath);
+if (!prefs) process.exit(0);
+writeAtomicJson(prefsPath, patchPreferencesObject(prefs));
 `;
 
   const pythonScript = `import json, os, shutil, socket, sys
 from pathlib import Path
+
+DISABLED_EXT_IDS = json.loads(${JSON.stringify(extIdsJson)})
+RULES = json.loads(${JSON.stringify(rulesJson)})
 
 profile = Path(os.environ.get("GL_PROFILE_DIR") or (Path.home() / ".local/share/gemini-lite/profile"))
 lock = profile / "SingletonLock"
 if lock.is_symlink() or lock.exists():
     stale_dead_pid = False
     try:
-        target = os.readlink(lock)
-        host, pid_s = target.rsplit("-", 1)
+        host, pid_s = os.readlink(lock).rsplit("-", 1)
         pid = int(pid_s)
         if host == socket.gethostname().strip() and pid > 0 and Path("/proc").is_dir():
             stale_dead_pid = not Path(f"/proc/{pid}").exists()
@@ -197,7 +186,7 @@ if lock.is_symlink() or lock.exists():
         pass
     if not stale_dead_pid:
         sys.exit(0)
-    for name in ("SingletonLock", "SingletonCookie", "SingletonSocket"):
+    for name in RULES["lockFiles"]:
         try:
             (profile / name).unlink()
         except FileNotFoundError:
@@ -205,69 +194,56 @@ if lock.is_symlink() or lock.exists():
 
 default_dir = profile / "Default"
 default_dir.mkdir(parents=True, exist_ok=True)
-for rel in ("Service Worker/CacheStorage", "Service Worker/ScriptCache", "Code Cache/js", "GPUCache"):
-    shutil.rmtree(default_dir / rel, ignore_errors=True)
-(profile / ".gl-anti1211-v3").write_text("v3.9.0\\n", encoding="utf-8")
+for parts in RULES["cacheDirs"]:
+    shutil.rmtree(default_dir.joinpath(*parts), ignore_errors=True)
+(profile / RULES["markerFile"]).write_text(RULES["markerContent"], encoding="utf-8")
 
 def write_atomic(path_obj, payload):
     tmp = path_obj.with_name(f"{path_obj.name}.gl.{os.getpid()}.tmp")
     tmp.write_text(json.dumps(payload, separators=(",", ":")), encoding="utf-8")
     os.replace(tmp, path_obj)
 
-ls_path = profile / "Local State"
-ls_obj = {}
-ls_ok = True
-if ls_path.exists():
+def read_json_obj(path_obj):
+    if not path_obj.exists():
+        return {}
     try:
-        parsed = json.loads(ls_path.read_text(encoding="utf-8"))
-        if isinstance(parsed, dict):
-            ls_obj = parsed
-        else:
-            ls_ok = False
+        parsed = json.loads(path_obj.read_text(encoding="utf-8"))
+        return parsed if isinstance(parsed, dict) else None
     except Exception:
-        ls_ok = False
-if ls_ok:
-    pt = ls_obj.setdefault("performance_tuning", {})
-    if isinstance(pt, dict):
-        hem = pt.setdefault("high_efficiency_mode", {})
-        if isinstance(hem, dict):
-            hem["state"] = 0
-            write_atomic(ls_path, ls_obj)
+        return None
+
+def apply_path_set(root, entries):
+    for entry in entries:
+        cur = root
+        for key in entry[:-2]:
+            nxt = cur.setdefault(key, {})
+            if not isinstance(nxt, dict):
+                return False
+            cur = nxt
+        cur[entry[-2]] = entry[-1]
+    return True
+
+ls_path = profile / "Local State"
+ls_obj = read_json_obj(ls_path)
+if ls_obj is not None and apply_path_set(ls_obj, RULES["localStateSet"]):
+    write_atomic(ls_path, ls_obj)
 
 prefs_path = default_dir / "Preferences"
-obj = {}
-if prefs_path.exists():
-    try:
-        parsed = json.loads(prefs_path.read_text(encoding="utf-8"))
-        if not isinstance(parsed, dict):
-            sys.exit(0)
-        obj = parsed
-    except Exception:
-        sys.exit(0)
+obj = read_json_obj(prefs_path)
+if obj is None:
+    sys.exit(0)
 
 ext = obj.setdefault("extensions", {})
 if not isinstance(ext, dict): sys.exit(0)
 settings = ext.setdefault("settings", {})
 if not isinstance(settings, dict): sys.exit(0)
-for eid in ${JSON.stringify(DISABLED_EXT_IDS)}:
+for eid in DISABLED_EXT_IDS:
     cur = settings.get(eid) if isinstance(settings.get(eid), dict) else {}
-    cur.update({"state": 0, "disable_reasons": [1], "preferences": {}})
+    cur.update(RULES["disabledExtPatch"])
     settings[eid] = cur
 
-hel = obj.setdefault("helium", {})
-if not isinstance(hel, dict): sys.exit(0)
-noise = hel.setdefault("noise", {})
-if not isinstance(noise, dict): sys.exit(0)
-noise["enabled"] = False
-
-prof = obj.setdefault("profile", {})
-if not isinstance(prof, dict): sys.exit(0)
-prof["cookie_controls_mode"] = 0
-
-net = obj.setdefault("net", {})
-if not isinstance(net, dict): sys.exit(0)
-net["network_prediction_options"] = 0
-
+if not apply_path_set(obj, RULES["prefsSet"]):
+    sys.exit(0)
 write_atomic(prefs_path, obj)
 `;
 

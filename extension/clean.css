@@ -169,7 +169,7 @@ html:not(.gl-raw-ui) {
     a[href*="one.google.com/explore-plan"]
   ),
   & header :is(a, button):is([aria-label^="Passer à" i], [aria-label^="Upgrade" i]),
-  & :is(a, button):is([aria-label="Applications Google"], [aria-label="Google apps"]) {
+  & :is(header, top-bar-actions, #gbwa) :is(a, button):is([aria-label="Applications Google"], [aria-label="Google apps"]) {
     display: none !important;
   }
 
@@ -424,7 +424,7 @@ html:not(.gl-raw-ui) {
 
   & bard-sidenav, & .sidenav-with-history-container, & gem-nav-list-item,
   & user-query, & model-thoughts, & thinking-card, & response-footer, & message-actions,
-  & structured-content-container, & .thoughts-content,
+  & structured-content-container, & markdown, & .thoughts-content,
   & :is(model-response, message-content) pre, & :is(model-response, message-content) table {
     contain: layout style;
   }

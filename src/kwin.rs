@@ -1,9 +1,8 @@
-use std::env;
 use std::fs;
 use std::path::PathBuf;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-use crate::dbus::{DBusConn, DBusMsg, MSG_METHOD_CALL, PortalTheme, enc_str};
+use crate::dbus::{self, DBusConn, DBusMsg, MSG_METHOD_CALL, PortalTheme, enc_str};
 
 const KWIN_DEST: &str = "org.kde.KWin";
 const SCRIPTING_PATH: &str = "/Scripting";
@@ -49,15 +48,9 @@ pub fn run_action(action: Action, query_portal_on_miss: bool) -> ActionOutcome {
 }
 
 fn runtime_dir() -> PathBuf {
-    if let Ok(dir) = env::var("XDG_RUNTIME_DIR")
-        && !dir.is_empty()
-    {
-        let p = PathBuf::from(&dir);
-        if p.is_dir() {
-            return p;
-        }
-    }
-    PathBuf::from("/tmp")
+    dbus::runtime_dir()
+        .filter(|p| p.is_dir())
+        .unwrap_or_else(|| PathBuf::from("/tmp"))
 }
 
 fn build_action_js(action: Action, unique_name: &str) -> String {
@@ -82,7 +75,8 @@ fn parse_done_callback(msg: &DBusMsg) -> Option<(bool, Option<(u32, String)>)> {
 
 const DONE_WAIT_TIMEOUT: Duration = Duration::from_millis(40);
 const DONE_WAIT_DEADLINE: Duration = Duration::from_millis(240);
-const DONE_WAIT_MAX_READS: usize = 6;
+const PORTAL_WAIT_DEADLINE: Duration = Duration::from_millis(150);
+const DONE_WAIT_MAX_READS: usize = 64;
 
 fn load_script_id(conn: &mut DBusConn, load_body: &[u8], plugin: &str) -> Option<Result<i32, ()>> {
     let reply = conn.call_simple(
@@ -104,16 +98,7 @@ fn load_script_id(conn: &mut DBusConn, load_body: &[u8], plugin: &str) -> Option
         return Some(Ok(id));
     }
     // Stale plugin left behind by PID reuse after a crash: unload and retry once.
-    let mut unload_body = Vec::with_capacity(plugin.len() + 8);
-    enc_str(&mut unload_body, plugin);
-    let _ = conn.call_simple(
-        KWIN_DEST,
-        SCRIPTING_PATH,
-        SCRIPTING_IFACE,
-        "unloadScript",
-        "s",
-        &unload_body,
-    );
+    let _ = conn.call_str_arg(KWIN_DEST, SCRIPTING_PATH, SCRIPTING_IFACE, "unloadScript", plugin);
     let retry = conn.call_simple(
         KWIN_DEST,
         SCRIPTING_PATH,
@@ -132,7 +117,12 @@ fn load_script_id(conn: &mut DBusConn, load_body: &[u8], plugin: &str) -> Option
     (retry_id >= 0).then_some(Ok(retry_id))
 }
 
-fn execute_script_dbus(conn: &mut DBusConn, plugin: &str, js: &str) -> Option<bool> {
+pub(crate) fn execute_script_dbus(
+    conn: &mut DBusConn,
+    plugin: &str,
+    js: &str,
+    query_portal_on_miss: bool,
+) -> Option<ActionOutcome> {
     let guard = TempFileGuard(runtime_dir().join(format!("{plugin}.js")));
     fs::write(&guard.0, js).ok()?;
 
@@ -143,81 +133,95 @@ fn execute_script_dbus(conn: &mut DBusConn, plugin: &str, js: &str) -> Option<bo
 
     let script_id = match load_script_id(conn, &load_body, plugin)? {
         Ok(id) => id,
-        Err(()) => return Some(false),
+        Err(()) => {
+            let portal_theme = query_portal_on_miss.then(|| conn.query_portal_theme());
+            return Some(ActionOutcome {
+                handled: false,
+                portal_theme,
+            });
+        }
     };
 
     let script_obj = format!("/Scripting/Script{script_id}");
+    let run_serial = conn.send_call(KWIN_DEST, &script_obj, SCRIPT_IFACE, "run", "", &[])?;
+    // Pipeline portal theme lookup on the same connection before waiting for KWin's Done callback.
+    let portal_serial = query_portal_on_miss
+        .then(|| conn.send_portal_read_one())
+        .flatten();
+
+    let mut run_reply: Option<bool> = None;
     let mut found: Option<bool> = None;
-    let mut pending_reply: Option<(u32, String)> = None;
+    let mut portal_msg: Option<DBusMsg> = None;
 
-    let run_res = conn.call(
-        KWIN_DEST,
-        &script_obj,
-        SCRIPT_IFACE,
-        "run",
-        "",
-        &[],
-        &mut |msg| {
-            if let Some((val, reply_to)) = parse_done_callback(msg) {
-                found = Some(val);
-                pending_reply = reply_to;
+    let deadline = Instant::now() + DONE_WAIT_DEADLINE;
+    for _ in 0..DONE_WAIT_MAX_READS {
+        let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
+            break;
+        };
+        conn.set_read_timeout(remaining.min(DONE_WAIT_TIMEOUT));
+        let Some(msg) = conn.recv_msg() else {
+            break;
+        };
+        if msg.reply_serial == Some(run_serial) {
+            run_reply = Some(msg.is_reply());
+            if !msg.is_reply() || found.is_some() {
+                break;
             }
-        },
-    );
-
-    if let Some((ser, dest)) = pending_reply.take() {
-        conn.send_empty_reply(ser, &dest);
-    }
-
-    let run_errored = matches!(run_res, Some(ref r) if r.is_error());
-    if matches!(run_res, Some(ref r) if r.is_reply()) && found.is_none() {
-        let deadline = std::time::Instant::now() + DONE_WAIT_DEADLINE;
-        for _ in 0..DONE_WAIT_MAX_READS {
-            let Some(remaining) = deadline.checked_duration_since(std::time::Instant::now()) else {
-                break;
-            };
-            conn.set_read_timeout(remaining.min(DONE_WAIT_TIMEOUT));
-            let Some(msg) = conn.recv_msg() else {
-                break;
-            };
-            if let Some((val, reply_to)) = parse_done_callback(&msg) {
-                found = Some(val);
-                if let Some((ser, dest)) = reply_to {
-                    conn.send_empty_reply(ser, &dest);
-                }
+        } else if portal_serial.is_some() && msg.reply_serial == portal_serial {
+            portal_msg = Some(msg);
+        } else if let Some((val, reply_to)) = parse_done_callback(&msg) {
+            found = Some(val);
+            if let Some((ser, dest)) = reply_to {
+                conn.send_empty_reply(ser, &dest);
+            }
+            if run_reply.is_some() || val {
                 break;
             }
         }
     }
 
     // Fire-and-forget unloadScript: avoids a full D-Bus round-trip on the exit path.
-    let mut unload_body = Vec::with_capacity(plugin.len() + 8);
-    enc_str(&mut unload_body, plugin);
-    conn.call_no_reply(
-        KWIN_DEST,
-        SCRIPTING_PATH,
-        SCRIPTING_IFACE,
-        "unloadScript",
-        "s",
-        &unload_body,
-    );
+    conn.call_no_reply_str_arg(KWIN_DEST, SCRIPTING_PATH, SCRIPTING_IFACE, "unloadScript", plugin);
 
-    if run_errored {
-        return Some(false);
-    }
-    found
+    let run_errored = matches!(run_reply, Some(false));
+    let handled = if run_errored { false } else { found? };
+    let portal_theme = (!handled && query_portal_on_miss).then(|| {
+        if portal_msg.is_none()
+            && let Some(pser) = portal_serial
+        {
+            let p_deadline = Instant::now() + PORTAL_WAIT_DEADLINE;
+            for _ in 0..16 {
+                let Some(rem) = p_deadline.checked_duration_since(Instant::now()) else {
+                    break;
+                };
+                conn.set_read_timeout(rem);
+                let Some(msg) = conn.recv_msg() else {
+                    break;
+                };
+                if msg.reply_serial == Some(pser) {
+                    portal_msg = Some(msg);
+                    break;
+                }
+            }
+        }
+        match portal_msg {
+            Some(m) if m.is_reply() => dbus::decode_portal_theme_msg(Some(m)),
+            Some(_) => conn.query_portal_read_fallback(),
+            None => PortalTheme::Unavailable,
+        }
+    });
+
+    Some(ActionOutcome {
+        handled,
+        portal_theme,
+    })
 }
 
 fn run_action_dbus(action: Action, query_portal_on_miss: bool) -> Option<ActionOutcome> {
     let mut conn = DBusConn::connect()?;
     let plugin = format!("gemini_lite_{}", std::process::id());
     let js = build_action_js(action, conn.unique_name());
-    let handled = execute_script_dbus(&mut conn, &plugin, &js)?;
-    let portal_theme = (!handled && query_portal_on_miss).then(|| conn.query_portal_theme());
-    Some(ActionOutcome {
-        handled,
-        portal_theme,
-    })
+    execute_script_dbus(&mut conn, &plugin, &js, query_portal_on_miss)
 }
 
 #[cfg(test)]
@@ -241,16 +245,13 @@ mod tests {
         assert!(conn.unique_name().starts_with(':'));
 
         // Skip live KWin execution on headless/non-KDE environments where org.kde.KWin is absent.
-        let mut owner_body = Vec::with_capacity(KWIN_DEST.len() + 8);
-        enc_str(&mut owner_body, KWIN_DEST);
         let has_kwin = conn
-            .call_simple(
+            .call_str_arg(
                 "org.freedesktop.DBus",
                 "/org/freedesktop/DBus",
                 "org.freedesktop.DBus",
                 "NameHasOwner",
-                "s",
-                &owner_body,
+                KWIN_DEST,
             )
             .and_then(|msg| msg.body_bool())
             .unwrap_or(false);
@@ -263,6 +264,12 @@ mod tests {
             r#"(function(){{callDBus("{}","/gl","org.gl.R","Done",true);}})();"#,
             conn.unique_name()
         );
-        assert_eq!(execute_script_dbus(&mut conn, &plugin, &js), Some(true));
+        assert_eq!(
+            execute_script_dbus(&mut conn, &plugin, &js, false),
+            Some(ActionOutcome {
+                handled: true,
+                portal_theme: None,
+            })
+        );
     }
 }

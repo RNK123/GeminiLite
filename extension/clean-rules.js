@@ -181,10 +181,24 @@
   }
 
   function isOverlayNoise(el) {
-    if (el.tagName === "MAT-TOOLTIP-COMPONENT" || isRippleOrDecor(el)) return true;
+    const tag = el.tagName;
+    if (
+      tag === "MAT-TOOLTIP-COMPONENT" ||
+      tag === "MAT-SNACK-BAR-CONTAINER" ||
+      tag === "SNACK-BAR-CONTAINER" ||
+      tag === "CDK-LIVE-ANNOUNCER-ELEMENT" ||
+      isRippleOrDecor(el)
+    ) {
+      return true;
+    }
     const cl = el.classList;
     if (!cl || cl.length === 0) return false;
-    if (cl.contains("cdk-overlay-backdrop") || cl.contains("mat-mdc-tooltip") || cl.contains("cdk-visually-hidden")) {
+    if (
+      cl.contains("cdk-overlay-backdrop") ||
+      cl.contains("mat-mdc-tooltip") ||
+      cl.contains("cdk-visually-hidden") ||
+      cl.contains("cdk-live-announcer-element")
+    ) {
       return true;
     }
     if (cl.contains("cdk-overlay-pane")) {
@@ -388,69 +402,76 @@
     }
   }
 
-  function inspectRowIcons(row) {
-    if (!row.firstElementChild) return ICON_NONE;
-    let stateCode = ICON_NONE;
-    walkDescendants(row, 64, (ic) => {
-      const fi =
-        ic.getAttribute("fonticon") ||
-        ic.getAttribute("data-mat-icon-name") ||
-        ic.getAttribute("svgicon") ||
-        ic.getAttribute("icon");
-      if (ic.tagName !== "GEM-ICON" && ic.tagName !== "MAT-ICON" && !fi && !isIconClass(ic.classList)) return false;
-      const r1 = fi || ic.getAttribute("name");
-      if (r1) {
-        const n1 = r1.trim().toLowerCase();
-        if (PROTECT_ICONS.has(n1)) { stateCode = ICON_PROTECT; return true; }
-        if (HIDE_ICONS.has(n1)) stateCode = ICON_HIDE;
-      }
-      const r2 = getShortText(ic, 40);
-      if (r2) {
-        const n2 = r2.toLowerCase();
-        if (PROTECT_ICONS.has(n2)) { stateCode = ICON_PROTECT; return true; }
-        if (HIDE_ICONS.has(n2)) stateCode = ICON_HIDE;
-      }
-      return false;
-    });
-    return stateCode;
-  }
-
   function appendMetaAttrs(t, parts) {
-    let found = false;
     const a = t.getAttribute("aria-label");
-    if (a) { parts.push(a); found = true; }
+    if (a) parts.push(a);
     const m = t.getAttribute("mattooltip");
-    if (m) { parts.push(m); found = true; }
+    if (m) parts.push(m);
     const ti = t.getAttribute("title");
-    if (ti) { parts.push(ti); found = true; }
-    return found;
-  }
-
-  function getAttrMeta(el, row, elAria, elTip, elTitle) {
-    const parts = [];
-    if (elAria) parts.push(elAria);
-    if (elTip) parts.push(elTip);
-    if (elTitle) parts.push(elTitle);
-    if (row !== el) appendMetaAttrs(row, parts);
-    if (el.firstElementChild) walkDescendants(el, 48, (cur) => appendMetaAttrs(cur, parts));
-    return parts.length > 0 ? parts.join(" ").trim().toLowerCase() : "";
+    if (ti) parts.push(ti);
   }
 
   const readHrefAttr = (t) =>
     t.getAttribute("href") || t.getAttribute("routerlink") || t.getAttribute("ng-reflect-router-link") || "";
 
-  function getHref(el, row, elHref, ancestorHref) {
-    let h = elHref || (row !== el ? readHrefAttr(row) : "");
-    if (h) return h.toLowerCase();
-    if (el.tagName !== "A" && el.firstElementChild) {
-      walkDescendants(el, 48, (cur) => {
-        if (cur.tagName !== "A") return false;
-        h = readHrefAttr(cur);
-        return !!h;
+  const metaParts = [];
+  const rowInfo = { iconState: ICON_NONE, meta: "", href: "" };
+
+  // Single-pass DFS gathering icon classification, meta attributes, and href for a nav row.
+  function inspectRow(el, row, elAria, elTip, elTitle, elHref, ancestorHref) {
+    metaParts.length = 0;
+    if (elAria) metaParts.push(elAria);
+    if (elTip) metaParts.push(elTip);
+    if (elTitle) metaParts.push(elTitle);
+    const same = row === el;
+    if (!same) appendMetaAttrs(row, metaParts);
+
+    let href = elHref || (!same ? readHrefAttr(row) : "");
+    let needHref = !href && el.tagName !== "A";
+    let iconState = ICON_NONE;
+
+    if (row.childElementCount > 0) {
+      walkDescendants(row, 64, (cur) => {
+        const fi =
+          cur.getAttribute("fonticon") ||
+          cur.getAttribute("data-mat-icon-name") ||
+          cur.getAttribute("svgicon") ||
+          cur.getAttribute("icon");
+        if (cur.tagName === "GEM-ICON" || cur.tagName === "MAT-ICON" || fi || isIconClass(cur.classList)) {
+          const r1 = fi || cur.getAttribute("name");
+          if (r1) {
+            const n1 = r1.trim().toLowerCase();
+            if (PROTECT_ICONS.has(n1)) { iconState = ICON_PROTECT; return true; }
+            if (HIDE_ICONS.has(n1)) iconState = ICON_HIDE;
+          }
+          const r2 = getShortText(cur, 40);
+          if (r2) {
+            const n2 = r2.toLowerCase();
+            if (PROTECT_ICONS.has(n2)) { iconState = ICON_PROTECT; return true; }
+            if (HIDE_ICONS.has(n2)) iconState = ICON_HIDE;
+          }
+        }
+        if (same || (el.contains && el.contains(cur))) {
+          appendMetaAttrs(cur, metaParts);
+          if (needHref && cur.tagName === "A") {
+            const h = readHrefAttr(cur);
+            if (h) { href = h; needHref = false; }
+          }
+        }
+        return false;
       });
-      if (h) return h.toLowerCase();
     }
-    return ancestorHref ? ancestorHref.toLowerCase() : "";
+
+    rowInfo.iconState = iconState;
+    if (iconState === ICON_PROTECT) {
+      rowInfo.meta = "";
+      rowInfo.href = "";
+      return rowInfo;
+    }
+    const finalHref = href || ancestorHref || "";
+    rowInfo.meta = metaParts.length > 0 ? metaParts.join(" ").trim().toLowerCase() : "";
+    rowInfo.href = finalHref ? finalHref.toLowerCase() : "";
+    return rowInfo;
   }
 
   const isZoneSubtreeRoot = (el) =>
@@ -548,9 +569,7 @@
     getShortText,
     getCleanLabel,
     topLevelNodes,
-    inspectRowIcons,
-    getAttrMeta,
-    readHrefAttr,
-    getHref
+    inspectRow,
+    readHrefAttr
   });
 })();
