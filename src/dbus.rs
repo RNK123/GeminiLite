@@ -258,6 +258,13 @@ fn decode_percent(input: &str) -> Cow<'_, str> {
     Cow::Owned(String::from_utf8_lossy(&out).into_owned())
 }
 
+pub fn runtime_dir() -> Option<PathBuf> {
+    env::var("XDG_RUNTIME_DIR")
+        .ok()
+        .filter(|dir| !dir.is_empty())
+        .map(PathBuf::from)
+}
+
 fn connect_session_socket() -> Option<UnixStream> {
     if let Ok(addr_env) = env::var("DBUS_SESSION_BUS_ADDRESS") {
         for entry in addr_env.split(';') {
@@ -282,10 +289,8 @@ fn connect_session_socket() -> Option<UnixStream> {
         }
     }
 
-    if let Ok(runtime_dir) = env::var("XDG_RUNTIME_DIR")
-        && !runtime_dir.is_empty()
-    {
-        let sock = PathBuf::from(runtime_dir).join("bus");
+    if let Some(dir) = runtime_dir() {
+        let sock = dir.join("bus");
         if let Ok(stream) = UnixStream::connect(&sock) {
             return Some(stream);
         }
@@ -294,12 +299,13 @@ fn connect_session_socket() -> Option<UnixStream> {
 }
 
 fn current_uid_hex() -> Option<String> {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
     let uid = fs::metadata("/proc/self").ok()?.uid();
     let uid_str = uid.to_string();
     let mut hex = String::with_capacity(uid_str.len() * 2);
     for b in uid_str.bytes() {
-        use std::fmt::Write as _;
-        let _ = write!(hex, "{b:02x}");
+        hex.push(HEX[(b >> 4) as usize] as char);
+        hex.push(HEX[(b & 0x0f) as usize] as char);
     }
     Some(hex)
 }
@@ -467,6 +473,21 @@ impl DBusConn {
         let _ = self.write_all(&msg);
     }
 
+    pub fn send_call(
+        &mut self,
+        dest: &str,
+        path: &str,
+        iface: &str,
+        member: &str,
+        sig: &str,
+        body: &[u8],
+    ) -> Option<u32> {
+        let serial = self.alloc_serial();
+        let msg = build_method_call(serial, 0, dest, path, iface, member, sig, body);
+        self.write_all(&msg)?;
+        Some(serial)
+    }
+
     pub fn call_no_reply(
         &mut self,
         dest: &str,
@@ -488,6 +509,32 @@ impl DBusConn {
             body,
         );
         let _ = self.write_all(&msg);
+    }
+
+    pub fn call_no_reply_str_arg(
+        &mut self,
+        dest: &str,
+        path: &str,
+        iface: &str,
+        member: &str,
+        arg: &str,
+    ) {
+        let mut body = Vec::with_capacity(arg.len() + 8);
+        enc_str(&mut body, arg);
+        self.call_no_reply(dest, path, iface, member, "s", &body);
+    }
+
+    pub fn call_str_arg(
+        &mut self,
+        dest: &str,
+        path: &str,
+        iface: &str,
+        member: &str,
+        arg: &str,
+    ) -> Option<DBusMsg> {
+        let mut body = Vec::with_capacity(arg.len() + 8);
+        enc_str(&mut body, arg);
+        self.call_simple(dest, path, iface, member, "s", &body)
     }
 
     pub fn call_simple(
@@ -513,9 +560,7 @@ impl DBusConn {
         body: &[u8],
         on_other: &mut F,
     ) -> Option<DBusMsg> {
-        let serial = self.alloc_serial();
-        let msg = build_method_call(serial, 0, dest, path, iface, member, sig, body);
-        self.write_all(&msg)?;
+        let serial = self.send_call(dest, path, iface, member, sig, body)?;
 
         for _ in 0..64 {
             let incoming = self.recv_msg()?;
@@ -532,10 +577,27 @@ impl DBusConn {
             .filter(|m| m.is_reply())
     }
 
+    pub fn send_portal_read_one(&mut self) -> Option<u32> {
+        let body = portal_color_scheme_body();
+        self.send_call(
+            "org.freedesktop.portal.Desktop",
+            "/org/freedesktop/portal/desktop",
+            "org.freedesktop.portal.Settings",
+            "ReadOne",
+            "ss",
+            &body,
+        )
+    }
+
+    pub fn query_portal_read_fallback(&mut self) -> PortalTheme {
+        let body = portal_color_scheme_body();
+        decode_portal_theme_msg(self.query_portal_read("Read", &body))
+    }
+
     pub fn query_portal_theme(&mut self) -> PortalTheme {
         let body = portal_color_scheme_body();
         let reply = self.query_portal_read("ReadOne", &body).or_else(|| self.query_portal_read("Read", &body));
-        decode_portal_theme(reply)
+        decode_portal_theme_msg(reply)
     }
 }
 
@@ -546,7 +608,7 @@ fn portal_color_scheme_body() -> Vec<u8> {
     body
 }
 
-fn decode_portal_theme(reply: Option<DBusMsg>) -> PortalTheme {
+pub fn decode_portal_theme_msg(reply: Option<DBusMsg>) -> PortalTheme {
     match reply.and_then(|m| m.body_portal_color_scheme()) {
         Some(1) => PortalTheme::Dark,
         Some(2) => PortalTheme::Light,
@@ -577,7 +639,7 @@ fn query_portal_theme_on_stream(stream: UnixStream, uid_hex: &str) -> PortalThem
         Some(_) if got_hello => conn.query_portal_read("Read", &body),
         _ => None,
     };
-    decode_portal_theme(reply)
+    decode_portal_theme_msg(reply)
 }
 
 pub fn query_portal_theme_oneshot() -> PortalTheme {
@@ -588,108 +650,5 @@ pub fn query_portal_theme_oneshot() -> PortalTheme {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn test_enc_dec_str_roundtrip() {
-        let mut buf = Vec::new();
-        enc_str(&mut buf, "hello");
-        enc_str(&mut buf, "world!");
-        let (s1, next) = dec_str(&buf, 0).unwrap();
-        let (s2, end) = dec_str(&buf, next).unwrap();
-        assert_eq!(s1, "hello");
-        assert_eq!(s2, "world!");
-        assert_eq!(end, buf.len());
-    }
-
-    #[test]
-    fn test_decode_percent() {
-        assert_eq!(decode_percent("/run/user/1000/bus"), "/run/user/1000/bus");
-        assert_eq!(decode_percent("/tmp/a%20b%2Fc"), "/tmp/a b/c");
-    }
-
-    #[test]
-    fn test_portal_variant_decoding() {
-        // ReadOne: variant(u32 = 1) -> Dark
-        let mut read_one = Vec::new();
-        enc_sig(&mut read_one, "u");
-        pad_to(&mut read_one, 4);
-        read_one.extend_from_slice(&1u32.to_ne_bytes());
-        let msg = DBusMsg {
-            mtype: MSG_METHOD_RETURN,
-            flags: 0,
-            serial: 1,
-            reply_serial: Some(1),
-            member: None,
-            sender: None,
-            body: read_one,
-        };
-        assert_eq!(msg.body_portal_color_scheme(), Some(1));
-
-        // Read: variant(variant(u32 = 2)) -> Light
-        let mut read_nested = Vec::new();
-        enc_sig(&mut read_nested, "v");
-        enc_sig(&mut read_nested, "u");
-        pad_to(&mut read_nested, 4);
-        read_nested.extend_from_slice(&2u32.to_ne_bytes());
-        let msg2 = DBusMsg {
-            mtype: MSG_METHOD_RETURN,
-            flags: 0,
-            serial: 2,
-            reply_serial: Some(2),
-            member: None,
-            sender: None,
-            body: read_nested,
-        };
-        assert_eq!(msg2.body_portal_color_scheme(), Some(2));
-    }
-
-    fn build_test_frame(mtype: u8, serial: u32, reply_serial: u32, sig: &str, body: &[u8]) -> Vec<u8> {
-        let mut fields = vec![HDR_REPLY_SERIAL];
-        enc_sig(&mut fields, "u");
-        pad_to(&mut fields, 4);
-        fields.extend_from_slice(&reply_serial.to_ne_bytes());
-        if !sig.is_empty() {
-            pad_to(&mut fields, 8);
-            fields.push(HDR_SIGNATURE);
-            enc_sig(&mut fields, "g");
-            enc_sig(&mut fields, sig);
-        }
-        let mut f = vec![ENDIAN_BYTE, mtype, 0, 1];
-        f.extend_from_slice(&(body.len() as u32).to_ne_bytes());
-        f.extend_from_slice(&serial.to_ne_bytes());
-        f.extend_from_slice(&(fields.len() as u32).to_ne_bytes());
-        f.extend_from_slice(&fields);
-        pad_to(&mut f, 8);
-        f.extend_from_slice(body);
-        f
-    }
-
-    #[test]
-    fn test_oneshot_pipelines_hello_and_read_one_with_read_fallback() {
-        let (client, mut server) = UnixStream::pair().unwrap();
-        let handle = std::thread::spawn(move || {
-            let mut buf = [0u8; 2048];
-            let n = std::io::Read::read(&mut server, &mut buf).unwrap();
-            assert!(buf[..n].starts_with(b"\0AUTH EXTERNAL 31303030\r\nBEGIN\r\n"));
-            assert!(buf[..n].windows(5).any(|w| w == b"Hello") && buf[..n].windows(7).any(|w| w == b"ReadOne"));
-            let mut hello_body = Vec::new();
-            enc_str(&mut hello_body, ":1.99");
-            let mut out = b"OK 0123456789abcdef\r\n".to_vec();
-            out.extend_from_slice(&build_test_frame(MSG_METHOD_RETURN, 10, 1, "s", &hello_body));
-            out.extend_from_slice(&build_test_frame(MSG_ERROR, 11, 2, "", &[]));
-            server.write_all(&out).unwrap();
-            let n2 = std::io::Read::read(&mut server, &mut buf).unwrap();
-            assert!(buf[..n2].windows(4).any(|w| w == b"Read"));
-            let mut rb = Vec::new();
-            enc_sig(&mut rb, "v");
-            enc_sig(&mut rb, "u");
-            pad_to(&mut rb, 4);
-            rb.extend_from_slice(&1u32.to_ne_bytes());
-            server.write_all(&build_test_frame(MSG_METHOD_RETURN, 12, 3, "v", &rb)).unwrap();
-        });
-        assert_eq!(query_portal_theme_on_stream(client, "31303030"), PortalTheme::Dark);
-        handle.join().unwrap();
-    }
-}
+#[path = "dbus_tests.rs"]
+mod tests;

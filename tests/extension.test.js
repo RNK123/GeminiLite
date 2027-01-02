@@ -1774,6 +1774,23 @@ test("clean.js: wrapper div containing input-area-v2 gets gl-input-ready on SPA 
   assert(html.classList.contains("gl-input-ready"), "documentElement must get gl-input-ready after SPA wrapper swap");
 });
 
+test("clean.js: cleanDisclaimer keeps cleaning when cachedInputEl is INPUT-CONTAINER without input-area-v2", () => {
+  const html = el("html");
+  const body = el("body");
+  html.appendChild(body);
+  const inpContainer = el("input-container", {}, []);
+  const firstDisclaimer = el("div", {}, [], "Gemini can make mistakes.");
+  const outer = el("div", {}, [], inpContainer, firstDisclaimer);
+  body.appendChild(outer);
+  const env = createCleanEnv(html, { runIdleImmediately: false });
+  assert(isHidden(firstDisclaimer), "initial disclaimer next to INPUT-CONTAINER must be hidden");
+
+  const lateDisclaimer = el("div", {}, [], "Gemini est une IA et peut se tromper.");
+  outer.appendChild(lateDisclaimer);
+  env.observers[0].cb([{ type: "childList", target: outer, addedNodes: [lateDisclaimer] }]);
+  assert(isHidden(lateDisclaimer), "subsequent disclaimer next to INPUT-CONTAINER must still be hidden without input-area-v2");
+});
+
 (async () => {
   let passed = 0;
   for (const t of testQueue) {
